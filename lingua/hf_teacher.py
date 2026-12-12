@@ -48,6 +48,71 @@ def teacher_logits_packed(model, input_ids: torch.Tensor, cu_seqlens: torch.Tens
     return out.logits.view(bsz, seq_len, -1)
 
 
+def _teacher_head_dim(config):
+    cfg = config.get_text_config() if hasattr(config, "get_text_config") else config
+    head_dim = getattr(cfg, "head_dim", None)
+    if not head_dim and getattr(cfg, "num_attention_heads", None):
+        head_dim = cfg.hidden_size // cfg.num_attention_heads
+    return head_dim
+
+
+def _enable_transformers_fa3() -> tuple:
+    """Make our local FA3 build (lingua.fa3_attention, $LINGUA_FA3_SITE) visible to transformers.
+
+    transformers decides FA3 availability from importlib metadata captured at its import time
+    (PACKAGE_DISTRIBUTION_MAPPING) and an lru_cached is_flash_attn_3_available(); both predate
+    fa3_available() putting $LINGUA_FA3_SITE on sys.path, so refresh them. Returns (ok, reason).
+    """
+    import importlib
+    import importlib.metadata
+
+    from lingua.fa3_attention import fa3_available
+
+    if not fa3_available():
+        return False, "FA3 build not importable / not sm_90 / LINGUA_FA3_SITE unset"
+    from transformers.utils import import_utils as iu
+
+    if "flash-attn-3" not in [p.replace("_", "-") for p in iu.PACKAGE_DISTRIBUTION_MAPPING.get("flash_attn_interface", [])]:
+        importlib.invalidate_caches()
+        # in place: modeling_flash_attention_utils holds a reference to the same dict
+        iu.PACKAGE_DISTRIBUTION_MAPPING.update(importlib.metadata.packages_distributions())
+        iu.is_flash_attn_3_available.cache_clear()
+    if not iu.is_flash_attn_3_available():
+        return False, "transformers does not see flash_attn_interface"
+    return True, ""
+
+
+def teacher_attn_candidates(path: str, requested: str = "auto") -> tuple:
+    """attn_implementation values to try, in order, when loading the HF teacher at `path`.
+
+    requested: "auto" -> flash_attention_3 if the GPU is sm_90, the teacher's head_dim is 128 (the only
+    head_dim our FA3 build has) and FA3 imports, else flash_attention_2; or a pinned implementation
+    (flash_attention_3 still requires those conditions). flash_attention_2 and "default" (transformers'
+    default attention) follow as fallbacks. Returns (candidates, note): note says why FA3 was skipped.
+    """
+    from transformers import AutoConfig
+
+    if requested not in ("auto", "flash_attention_3", "flash_attention_2", "sdpa", "eager"):
+        raise ValueError(f"teacher_attn_implementation={requested!r}: expected auto|flash_attention_3|"
+                         "flash_attention_2|sdpa|eager")
+    candidates, note = [], ""
+    if requested in ("auto", "flash_attention_3"):
+        head_dim = _teacher_head_dim(AutoConfig.from_pretrained(path))
+        cap = torch.cuda.get_device_capability() if torch.cuda.is_available() else None
+        if cap != (9, 0):
+            note = f"GPU capability {cap} is not sm_90"
+        elif head_dim != 128:
+            note = f"teacher head_dim {head_dim} != 128 (the FA3 build has head_dim 128 kernels only)"
+        else:
+            ok, note = _enable_transformers_fa3()
+            if ok:
+                candidates.append("flash_attention_3")
+    elif requested != "flash_attention_2":
+        candidates.append(requested)
+    candidates += ["flash_attention_2", "default"]
+    return candidates, note
+
+
 def _segmented_causal_conv1d(hidden_states, weight, bias=None, activation=None, cu_seqlens=None):
     """Depthwise causal conv (x: (1, C, T), weight: (C, K)) that does not cross documents."""
     from transformers.activations import ACT2FN

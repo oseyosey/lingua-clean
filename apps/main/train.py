@@ -83,7 +83,7 @@ from lingua.stool import StoolArgs, launch_job
 
 import transformers
 from transformers import AutoModelForCausalLM
-from lingua.hf_teacher import patch_qwen3_5_packed_conv, teacher_logits_packed
+from lingua.hf_teacher import patch_qwen3_5_packed_conv, teacher_attn_candidates, teacher_logits_packed
 
 import wandb
 
@@ -1979,6 +1979,11 @@ class TrainArgs:
     # Takes precedence over teacher_model_path if both are set.
     teacher_model_paths: Optional[List[str]] = None
 
+    # attn_implementation for HF teachers: auto = flash_attention_3 on H100 (sm_90) for head_dim-128
+    # teachers when the FA3 build ($LINGUA_FA3_SITE) imports, else flash_attention_2; or pin
+    # flash_attention_3 | flash_attention_2 | sdpa | eager. Falls back to flash_attention_2, then default.
+    teacher_attn_implementation: str = "auto"
+
     data: DataArgs = field(default_factory=DataArgs)
     optim: OptimArgs = field(default_factory=OptimArgs)
     model: LMTransformerArgs = field(default_factory=LMTransformerArgs)
@@ -2497,22 +2502,21 @@ def train(args: TrainArgs):
             # Qwen3.5 teachers: make the causal conv respect document boundaries in
             # packed (cu_seqlens) forwards; no-op for other architectures
             patch_qwen3_5_packed_conv()
-            try:
-                model = AutoModelForCausalLM.from_pretrained(
-                    path,
-                    **{_dtype_kw: torch.bfloat16},
-                    attn_implementation="flash_attention_2",
-                )
-                logger.info(f"Teacher load: using flash_attention_2 for {path}")
-            except Exception as e:
-                logger.warning(
-                    f"Teacher load: flash_attention_2 unavailable for {path} ({type(e).__name__}: {e}); "
-                    "falling back to default attention."
-                )
-                model = AutoModelForCausalLM.from_pretrained(
-                    path,
-                    **{_dtype_kw: torch.bfloat16},
-                )
+            candidates, fa3_note = teacher_attn_candidates(path, args.teacher_attn_implementation)
+            if fa3_note:
+                logger.info(f"Teacher load: flash_attention_3 not used for {path}: {fa3_note}")
+            for impl in candidates:
+                kw = {} if impl == "default" else {"attn_implementation": impl}
+                try:
+                    model = AutoModelForCausalLM.from_pretrained(path, **{_dtype_kw: torch.bfloat16}, **kw)
+                    break
+                except Exception as e:
+                    if impl == "default":
+                        raise
+                    logger.warning(f"Teacher load: {impl} unavailable for {path} ({type(e).__name__}: {e}); "
+                                   "trying the next attention implementation.")
+            logger.info(f"Teacher load: using {model.config._attn_implementation} for {path} "
+                        f"(teacher_attn_implementation={args.teacher_attn_implementation})")
             model.config.use_cache = False
             model = model.cuda().eval()
 
