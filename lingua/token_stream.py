@@ -105,6 +105,7 @@ class MixedTokenStream:
         assert 0 < r < 1, ratio
         self.first, self.second, self.L = first, second, first.L
         self.a, self.b = r.numerator, r.denominator
+        self.path = f"mix[{first.path} | {r} {second.path}]"  # lets a MixedTokenStream be nested as a stream
         logger.info(f"MixedTokenStream: {r} of sequences from {second.path}, the rest from {first.path}")
 
     def sequence(self, i: int) -> Tuple[np.ndarray, List[int]]:

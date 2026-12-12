@@ -1560,6 +1560,12 @@ class DataArgs:
     token_stream_mix_dir: Optional[str] = None
     token_stream_mix_ratio: float = 0.0
     token_stream_mix_tokens: Optional[int] = None
+    # Optional third stream (read once, "unique"): if set, the mixed-in stream above becomes itself a MixedTokenStream
+    # whose fraction token_stream_mix2_ratio of sequences comes from token_stream_mix2_dir (e.g. two synthetic streams
+    # blended inside the synthetic share). Default None keeps the two-stream behavior unchanged.
+    token_stream_mix2_dir: Optional[str] = None
+    token_stream_mix2_ratio: float = 0.0
+    token_stream_mix2_tokens: Optional[int] = None
 
     # Synthetic context (kept for orig_data compatibility)
     synth_context_mode: Optional[str] = None

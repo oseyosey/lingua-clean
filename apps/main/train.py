@@ -2798,9 +2798,14 @@ def train(args: TrainArgs):
                 stream = TokenStream(args.data.token_stream_dir, args.data.token_stream_mode,
                                      args.data.token_stream_tokens, args.data.seq_len, args.data.token_stream_seed)
                 if args.data.token_stream_mix_dir:
-                    stream = MixedTokenStream(stream, TokenStream(args.data.token_stream_mix_dir, "unique",
-                                                                  args.data.token_stream_mix_tokens, args.data.seq_len),
-                                              args.data.token_stream_mix_ratio)
+                    mix_stream = TokenStream(args.data.token_stream_mix_dir, "unique",
+                                             args.data.token_stream_mix_tokens, args.data.seq_len)
+                    if args.data.token_stream_mix2_dir:
+                        mix_stream = MixedTokenStream(mix_stream, TokenStream(args.data.token_stream_mix2_dir, "unique",
+                                                                              args.data.token_stream_mix2_tokens,
+                                                                              args.data.seq_len),
+                                                      args.data.token_stream_mix2_ratio)
+                    stream = MixedTokenStream(stream, mix_stream, args.data.token_stream_mix_ratio)
                 logger.info(f"Token stream resumes at global sequence {train_state.data_loader_state['next_seq']:,}")
                 data_loader = PinnedPrefetcher(token_stream_batches(stream, args.data.batch_size, dp_rank, dp_degree,
                                                                     train_state.data_loader_state))
