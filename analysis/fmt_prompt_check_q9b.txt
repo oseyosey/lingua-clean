@@ -1,0 +1,16 @@
+tutorial 0 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 5 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 77 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 1000 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 123456 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 777777 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+tutorial 1503774 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 0 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 5 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 77 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 1000 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 123456 new reqs 14 distinct 1 truncated False dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 777777 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+faq 1503774 new reqs 14 distinct 1 truncated True dclm.pool025_topup8.mix: identical True dclm.f200w.mix: identical True
+sampling params (new run): {"chat_template_kwargs": {"enable_thinking": false}, "max_new_tokens": 4096, "n": 1, "presence_penalty": 1.5, "temperature": 1.0, "top_k": 20, "top_p": 0.95}
+ALL IDENTICAL
