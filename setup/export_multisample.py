@@ -40,6 +40,7 @@ TOKENIZER = "/home/sgeng/scottg/pretrain/assets/models/Qwen3-0.6B-Base-tokenizer
 EOS = 151643
 _tok = None
 STRIP_THINK = False  # --strip-think (set before the worker pool forks)
+DROPS = {}  # --decontam: run index -> {(source_subset, source_row, sample index)} from <run>/decontam/drop.tsv
 
 
 def _tokenizer():
@@ -57,6 +58,9 @@ def read_shard(uri, run_idx=0):
     out, dropped = [], {"length": 0, "empty": 0}
     if STRIP_THINK:
         dropped["think_stripped"] = 0
+    drops = DROPS.get(run_idx)
+    if drops is not None:
+        dropped["decontam"] = 0
     for line in open(uri, "rb"):
         r = orjson.loads(line)["result"]
         src = r["source"]
@@ -72,6 +76,8 @@ def read_shard(uri, run_idx=0):
                 dropped["length"] += 1
             elif not text:
                 dropped["empty"] += 1
+            elif drops is not None and (key[0], key[1], i) in drops:
+                dropped["decontam"] += 1  # shares a 13-gram with an eval set (setup/decontam_synthetic.py)
             else:
                 out.append((key, i + 100 * run_idx, s["kind"], text))
     return out, dropped
@@ -115,13 +121,15 @@ def block_shuffle(keys, block, seed):
     return perm
 
 
-def sample_major(keys, seed):
-    """Stream order for samples with source keys `keys`: each source's samples in a random order, round k = the k-th
-    sample of every source, rounds back to back and each shuffled. Returns perm with perm[stream index] = index."""
+def sample_major(keys, seed, major=None):
+    """Stream order for samples with source keys `keys`: each source's samples in a random order (with `major`, e.g.
+    the --run index: in increasing `major`, random within equal values), round k = the k-th sample of every source,
+    rounds back to back and each shuffled. Returns perm with perm[stream index] = index."""
     rng = np.random.default_rng(seed)
     ids = {}
     src = np.asarray([ids.setdefault(k, len(ids)) for k in keys], dtype=np.int64)
-    by_src = np.lexsort((rng.random(len(src)), src))  # samples grouped by source, random order within a source
+    r = rng.random(len(src))
+    by_src = np.lexsort((r, src) if major is None else (r, np.asarray(major), src))  # grouped by source
     starts = np.searchsorted(src[by_src], src[by_src], side="left")
     rnd = np.empty(len(src), dtype=np.int64)
     rnd[by_src] = np.arange(len(src)) - starts  # rank of each sample within its source = its round
@@ -162,9 +170,23 @@ def main():
     ap.add_argument("--workers", type=int, default=60)
     ap.add_argument("--strip-think", action="store_true",
                     help="cut finished samples containing </think> to the text after the last </think> (default: keep as is)")
+    ap.add_argument("--runs-in-order", action="store_true",
+                    help="sample-major: every source's views of the first --run before those of the second, etc.")
+    ap.add_argument("--decontam", action="store_true",
+                    help="skip the samples listed in <run>/decontam/drop.tsv (setup/decontam_synthetic.py scan)")
+    ap.add_argument("--decontam-root", default=None,
+                    help="with --decontam: read <root>/<basename(run)>/drop.tsv instead (drop lists written with "
+                         "decontam_synthetic.py --out-root, outside the run dirs)")
     a = ap.parse_args()
+    assert not a.runs_in_order or a.order == "sample-major"
     global STRIP_THINK
     STRIP_THINK = a.strip_think
+    if a.decontam:
+        for j, run in enumerate(a.run):
+            DROPS[j] = {(x[0], int(x[1]), int(x[2])) for x in
+                        (line.rstrip("\n").split("\t") for line in open(
+                            f"{a.decontam_root}/{os.path.basename(os.path.normpath(run))}/drop.tsv" if a.decontam_root
+                            else f"{run}/decontam/drop.tsv")) if x[0]}
     dss = [json.load(open(f"{run}/results/dataset.json")) for run in a.run]
     shards = [{**s, "run_idx": j, "chunk_size": d["chunk_size"]}
               for j, d in enumerate(dss) for s in sorted(d["shards"], key=lambda s: s["chunk"])]
@@ -198,7 +220,8 @@ def main():
 
     with Pool(a.workers, initializer=_init, initargs=(held_keys, keep)) as pool:
         results = sorted(pool.imap_unordered(tokenize, [(k, s["uri"], tmp, s["run_idx"]) for k, s in enumerate(shards)]))
-    dropped = {"length": 0, "empty": 0, **({"think_stripped": 0} if STRIP_THINK else {})}
+    dropped = {"length": 0, "empty": 0, **({"think_stripped": 0} if STRIP_THINK else {}),
+               **({"decontam": 0} if a.decontam else {})}
     for _, _, d in results:
         for x in d:
             dropped[x] += d[x]
@@ -210,7 +233,8 @@ def main():
 
     # Stream position of every sample (perm[stream index] = sample index), then its token offset.
     keys = [(r[0], r[1]) for r in meta_rows]
-    perm = block_shuffle(keys, a.block, a.seed) if a.order == "block" else sample_major(keys, a.seed)
+    major = [r[2] // 100 for r in meta_rows] if a.runs_in_order else None  # sample index = i + 100 * run index
+    perm = block_shuffle(keys, a.block, a.seed) if a.order == "block" else sample_major(keys, a.seed, major)
     offsets = np.concatenate([[0], np.cumsum(all_lens[perm])]).astype(np.int64)
     # Gather in memory and write once, sequentially: scattering samples into a memmap on NFS costs a page
     # read-modify-write per sample and stalls for hours.
@@ -236,7 +260,7 @@ def main():
             "kinds": kinds, "subsets": subsets, "kind_docs": {k: int((m[:, 3] == i).sum()) for i, k in enumerate(kinds)},
             "order": (f"block shuffle (seed {a.seed}, {a.block} samples per block): sources in random order, samples "
                       f"shuffled within blocks") if a.order == "block" else
-                     f"sample-major (seed {a.seed}): round k = k-th sample (random order) of every source, rounds shuffled",
+                     f"sample-major (seed {a.seed}): round k = k-th sample ({'runs in order, random within a run' if a.runs_in_order else 'random order'}) of every source, rounds shuffled",
             "run": a.run if len(a.run) > 1 else a.run[0],
             "manifest": [d["manifest"] for d in dss] if len(dss) > 1 else dss[0]["manifest"], "tokenizer": TOKENIZER, "eos_id": EOS, "dtype": "uint32",
             "script": "setup/export_multisample.py"}
