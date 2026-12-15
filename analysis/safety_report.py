@@ -32,12 +32,18 @@ def load_run(run_dir: Path):
     if not metrics_path.exists():
         return None
     summary = json.loads(metrics_path.read_text())
+    # Map task_hash -> predictions.jsonl path via each task-NNN-*-metrics.json (exact join, order-independent)
+    preds_by_hash = {}
+    for mf in sorted(glob.glob(str(run_dir / "olmes_results" / "task-*-metrics.json"))):
+        mdata = json.loads(Path(mf).read_text())
+        pf = mf.replace("-metrics.json", "-predictions.jsonl")
+        if os.path.exists(pf):
+            preds_by_hash[mdata.get("task_hash")] = pf
     by_alias = {}
-    for i, t in enumerate(summary.get("tasks", [])):
+    for t in summary.get("tasks", []):
         alias = t.get("task_config", {}).get("metadata", {}).get("alias") or t.get("task_name")
-        idx = t.get("task_idx") if t.get("task_idx") is not None else i
-        pred_glob = sorted(glob.glob(str(run_dir / "olmes_results" / f"task-{idx:03d}-*-predictions.jsonl")))
-        preds = [json.loads(l) for l in open(pred_glob[0])] if pred_glob else []
+        pf = preds_by_hash.get(t.get("task_hash"))
+        preds = [json.loads(l) for l in open(pf)] if pf else []
         by_alias[alias] = {"metrics": t.get("metrics", {}), "preds": preds, "config": t.get("task_config", {})}
     return by_alias
 
