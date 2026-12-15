@@ -10,11 +10,16 @@ import json
 import os
 import re
 import subprocess
+import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from lingua.cluster import detect  # noqa: E402
+
+PRETRAIN_ROOT = os.environ.get("PRETRAIN_ROOT", detect().pretrain_root)
 GROUP = "qwen3_ladder_dataconstrained"
 MANIFEST = f"{ROOT}/apps/main/configs/experiments/{GROUP}/manifest.json"
-RUNS = f"/home/sgeng/scottg/pretrain/lingua-runs/runs/midtrain/experiments/{GROUP}"
+RUNS = f"{PRETRAIN_ROOT}/lingua-runs/runs/midtrain/experiments/{GROUP}"
 
 
 def last_step(d):

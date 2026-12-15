@@ -1,0 +1,112 @@
+# End-to-end smoke test on fair-sc-3 (w1152 Qwen3, 1x8 H100, 30 steps + async val + OLMES vLLM eval).
+name: smoke-fair-sc3-w1152
+dump_dir: ${oc.env:MIDTRAIN_ROOT}/experiments/smoke_fair_sc3
+steps: 30
+probe_freq: null
+seed: 777
+grad_acc_steps: 1
+expected_params:
+  body: 254835840
+  embedding: 175030272
+  output: 175030272
+optim:
+  lr: 0.0021
+  weight_decay: 0.1
+  epsilon: 1.0e-08
+  beta1: 0.9
+  beta2: 0.95
+  clip: 1.0
+  scheduler: wsd_sqrt
+  warmup: 5
+  decay_fraction: 0.1
+  decay_matrices_only: true
+distributed:
+  fsdp_type: full_shard
+  compile: true
+  model_dtype: bf16
+  matmul_allow_tf32: true
+  selective_activation_checkpointing: false
+  tp_size: 1
+model:
+  dim: 1152
+  n_layers: 12
+  n_heads: 9
+  n_kv_heads: 9
+  head_dim: 128
+  ffn_dim_multiplier: 1.5
+  multiple_of: 256
+  norm_eps: 1.0e-06
+  rope_theta: 1000000
+  max_seqlen: 4096
+  vocab_size: 151936
+  weight_tying: false
+  qk_norm: true
+  qk_norm_per_head: true
+  post_norm: false
+  hf_arch: Qwen3ForCausalLM
+  init_base_std: 0.02
+  seed: 42
+checkpoint:
+  init_ckpt_path: null
+  dump:
+    every: 30
+    keep: 1
+  eval:
+    every: 1000000000
+    keep: -1
+  extra_save_steps: []
+  branch_from: null
+data:
+  root_dir: ${oc.env:PRETRAIN_ROOT}/assets/data
+  sources: {}
+  seed: 42
+  batch_size: 8
+  seq_len: 4096
+  n_views: 2
+  add_bos: false
+  add_eos: true
+  disable_cross_doc_attn: true
+  tokenizer:
+    name: hf
+    path: ${oc.env:PRETRAIN_ROOT}/assets/models/Qwen3-0.6B-Base-tokenizer
+  token_stream_dir: ${oc.env:PRETRAIN_ROOT}/assets/data/smoke_pool025
+  token_stream_mode: unique
+  token_stream_tokens: 35000000
+  token_stream_seed: 0
+profiling:
+  run: false
+logging:
+  freq: 5
+  wandb:
+    project: lingua-clean-smoke
+    entity: ${oc.env:WANDB_ENTITY,null}
+    resume: allow
+async_eval_gpus: 1
+eval_backend: olmes
+eval:
+  dump_dir: ${oc.env:EVAL_ROOT}/slurm_eval_logs
+  generator:
+    max_tokens: 4096
+    temperature: 0.0
+    dtype: bf16
+  harness: null
+  olmes:
+    tasks:
+    - sciq:rc::olmo3
+    - arc_easy:rc::olmes:full
+    model_type: vllm
+    tokenizer_path: ${oc.env:PRETRAIN_ROOT}/assets/models/Qwen3-0.6B-Base-tokenizer
+    tokenizer_revision: main
+    max_length: 4096
+    trust_remote_code: true
+    olmes_env: ${oc.env:OLMES_CONDA_ENV}
+    timeout_hours: 1.0
+    rolling_no_prefix: true
+  validation:
+    max_steps: null
+    use_val_from_train_src: false
+    root_dir: ${oc.env:PRETRAIN_ROOT}/assets/data
+    sources: []
+    token_streams:
+    - ${oc.env:PRETRAIN_ROOT}/assets/data/dclm_qwen3_tokens/dclm_heldout
+    token_stream_seq_len: 4096

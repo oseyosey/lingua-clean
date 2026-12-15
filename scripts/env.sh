@@ -47,8 +47,9 @@ export LINGUA_FA3_SITE="${LINGUA_FA3_SITE:-}"
 export WANDB_ENTITY="${WANDB_ENTITY:-}"
 # Credentials for this host are in ~/.netrc.
 export WANDB_BASE_URL="${WANDB_BASE_URL:-https://meta-fair.wandb.io}"
+export WANDB_DIR="${WANDB_DIR:-${CACHE_DIR}/wandb}"
 
-mkdir -p "${CACHE_DIR}" "${MIDTRAIN_ROOT}" "${EVAL_ROOT}" "${SLURM_LOG_DIR}"
+mkdir -p "${CACHE_DIR}" "${MIDTRAIN_ROOT}" "${EVAL_ROOT}" "${SLURM_LOG_DIR}" "${WANDB_DIR}"
 
 echo "[env] CACHE_DIR=${CACHE_DIR}  (delete with: rm -rf \$CACHE_DIR)"
 echo "[env] DATA_ROOT=${DATA_ROOT}"
