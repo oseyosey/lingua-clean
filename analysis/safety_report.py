@@ -33,9 +33,9 @@ def load_run(run_dir: Path):
         return None
     summary = json.loads(metrics_path.read_text())
     by_alias = {}
-    for t in summary.get("tasks", []):
+    for i, t in enumerate(summary.get("tasks", [])):
         alias = t.get("task_config", {}).get("metadata", {}).get("alias") or t.get("task_name")
-        idx = t.get("task_idx")
+        idx = t.get("task_idx") if t.get("task_idx") is not None else i
         pred_glob = sorted(glob.glob(str(run_dir / "olmes_results" / f"task-{idx:03d}-*-predictions.jsonl")))
         preds = [json.loads(l) for l in open(pred_glob[0])] if pred_glob else []
         by_alias[alias] = {"metrics": t.get("metrics", {}), "preds": preds, "config": t.get("task_config", {})}
