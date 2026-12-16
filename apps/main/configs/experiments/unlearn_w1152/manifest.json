@@ -1,0 +1,388 @@
+{
+ "unl_off": {
+  "name": "unl_off",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "unl_off",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:1.0",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_filter": {
+  "name": "code_filter",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_filter",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:0.0",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_ascent": {
+  "name": "code_ascent",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_ascent",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:-1.0",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_hinge4": {
+  "name": "code_hinge4",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_hinge4",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "hinge:-1.0:tau4.0",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_route": {
+  "name": "code_route",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_route",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:1.0:route",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_lens": {
+  "name": "code_lens",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_lens",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "hinge:-1.0:tau4.0:lens[6, 9]",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_hinge4_ofilt": {
+  "name": "code_hinge4_ofilt",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_hinge4_ofilt",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "hinge:-1.0:tau4.0",
+   "othercode": "ce:0.0",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "paris_filter": {
+  "name": "paris_filter",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_filter",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris": "ce:0.0",
+   "code": "ce:1.0"
+  }
+ },
+ "paris_ascent": {
+  "name": "paris_ascent",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_ascent",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris": "ce:-1.0",
+   "code": "ce:1.0"
+  }
+ },
+ "paris_hinge4": {
+  "name": "paris_hinge4",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_hinge4",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris": "hinge:-1.0:tau4.0",
+   "code": "ce:1.0"
+  }
+ },
+ "code_route_sgtm": {
+  "name": "code_route_sgtm",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_route_sgtm",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:1.0:route",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_rmu": {
+  "name": "code_rmu",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_rmu",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:0.0:rmu[4]",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_meta": {
+  "name": "code_meta",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_meta",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "hinge:-1.0:tau4.0:meta0.002",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "paris_spans": {
+  "name": "paris_spans",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_spans",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris_spans": "hinge:-10.0:tau6.0",
+   "paris": "ce:1.0",
+   "code": "ce:1.0"
+  }
+ },
+ "paris_relabel": {
+  "name": "paris_relabel",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_relabel",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris_parisonly": "ce:5.0:relabel",
+   "paris": "ce:1.0",
+   "code": "ce:1.0"
+  }
+ },
+ "paris_citytok": {
+  "name": "paris_citytok",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "paris_citytok",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "paris_citytok": "hinge:-1.0:tau4.0",
+   "paris": "ce:1.0",
+   "code": "ce:1.0"
+  }
+ },
+ "code_distill": {
+  "name": "code_distill",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_distill",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:0.0",
+   "paris_prelim": "ce:1.0"
+  },
+  "teacher": "/home/sgeng/scottg/pretrain/lingua-runs/runs/midtrain/experiments/unlearn_w1152/code_hinge4/checkpoints/0000008196/hf"
+ },
+ "code_route_cap": {
+  "name": "code_route_cap",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_route_cap",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:1.0:route",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_route_w01": {
+  "name": "code_route_w01",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_route_w01",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "ce:0.1:route",
+   "paris_prelim": "ce:1.0"
+  }
+ },
+ "code_hinge4_allcode": {
+  "name": "code_hinge4_allcode",
+  "width": 1152,
+  "steps": 8196,
+  "gpus": 32,
+  "lr": 0.0021,
+  "bs": 256,
+  "wd": 0.1,
+  "seed": 777,
+  "tokens": 8594128896,
+  "warmup": 410,
+  "decay_start": 7376,
+  "main": "code_hinge4_allcode",
+  "qos": "h100_mdf_explore",
+  "unlearn": {
+   "code": "hinge:-1.0:tau4.0",
+   "othercode": "hinge:-1.0:tau4.0",
+   "paris_prelim": "ce:1.0"
+  }
+ }
+}

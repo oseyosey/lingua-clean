@@ -35,10 +35,13 @@ from lingua.data import (
     build_dataloader_from_args,
     init_dataloader_state_from_args,
 )
-from lingua.token_stream import MixedTokenStream, PinnedPrefetcher, TokenStream, init_token_stream_state, token_stream_batches
+from lingua.token_stream import (MixedTokenStream, PinnedPrefetcher, TokenStream, TokenTagger, init_token_stream_state,
+                                  token_stream_batches)
 from lingua.cluster import detect as cluster_detect
 from lingua.fa4_attention import fa4_available
 from lingua.fa3_attention import fa3_available
+from lingua import linear_ce
+from lingua.transformer import route_maxnorm_
 from lingua.online_data import (
     ExcessLossController,
     OnlineReweightingArgs,
@@ -461,6 +464,7 @@ def compute_kl_distillation_loss(
     alpha: float = 0.5,
     chunk_size: int = 1024,  # Process this many tokens at a time to save memory
     reuse_teacher_buffer: bool = False,  # fused path: write the gradient into teacher_logits (clobbers it)
+    return_ce: bool = False,  # fused path: also return the per-token student CE (0 where labels == -100)
 ) -> tuple:
     """
     Memory-efficient Classic Knowledge Distillation: minimize KL divergence between student and teacher.
@@ -501,8 +505,11 @@ def compute_kl_distillation_loss(
                           "kd/student_entropy_mean"], vals))
         stats["kd/temperature"] = temperature
         stats["kd/alpha"] = alpha
+        if return_ce:
+            return total_loss, stats, ce_per_token
         return total_loss, stats
 
+    assert not return_ce, "return_ce needs the fused KD path"
     # Teacher logits come from torch.inference_mode; the compiled backward saves its inputs, which
     # inference tensors may not be, so each teacher chunk is cloned into a normal tensor.
     parts = [_kd_chunk(student_logits[:, c:c + chunk_size], teacher_logits[:, c:c + chunk_size].clone(),
@@ -1936,6 +1943,90 @@ def compute_student_entropy_gated_rkl_loss(
     return total_loss, stats
 
 
+UNLEARN_FORMS = {"ce": 0, "hinge": 1, "unlikelihood": 2}
+
+
+def unlearn_meta_pass(model, params, input_ids, labels, tags, k, c, fwd):
+    """Relearning-aware unlearning (UnlearnClassArgs.meta_eps), first order. The gradient g of class k's plain NLL
+    gives a simulated relearning step theta' = theta - eps * g / rms(g) per tensor (each tensor moves by an RMS of
+    eps, mostly along its large-gradient entries, like several Adam steps of fine-tuning on the class); returns the
+    gradient of the class's own loss (weight * meta_weight, its form / tau) taken at theta'. Parameters are restored
+    exactly. Every rank runs both passes (FSDP collectives), with zero weights where it has no class-k tokens."""
+    loc = lambda t: t.to_local() if hasattr(t, "to_local") else t  # FSDP2 DTensor -> local shard
+    on = (tags == k).float()
+    plain = (on, torch.full_like(on, 1.0e9), torch.zeros_like(tags, dtype=torch.int32))
+    model(input_ids, labels, loss_rows=plain, **fwd).backward()
+    gs = [None if p.grad is None else loc(p.grad).detach().clone() for p in params]
+    for p in params:
+        p.grad = None
+    ss = torch.stack([torch.zeros((), device=on.device) if g is None else g.float().pow(2).sum() for g in gs])
+    if torch.distributed.is_initialized():
+        torch.distributed.all_reduce(ss)  # FSDP shards: global sum of squares per tensor
+    saved = [loc(p).detach().clone() for p in params]
+    with torch.no_grad():
+        for p, g, s2 in zip(params, gs, ss.tolist()):
+            if g is not None and s2 > 0:
+                loc(p).add_(g.to(loc(p).dtype), alpha=-c.meta_eps / math.sqrt(s2 / p.numel()))
+    rows = (on * (c.weight * c.meta_weight), torch.full_like(on, c.tau),
+            torch.full_like(tags, UNLEARN_FORMS[c.form], dtype=torch.int32))
+    model(input_ids, labels, loss_rows=rows, **fwd).backward()
+    grads = [None if p.grad is None else p.grad.detach().clone() for p in params]
+    with torch.no_grad():
+        for p, v in zip(params, saved):
+            loc(p).copy_(v)
+    for p in params:
+        p.grad = None
+    return grads
+
+
+@dataclass
+class UnlearnClassArgs:
+    name: str = ""
+    # .npz of sorted, non-overlapping int64 `lo` / `hi`: global positions [lo, hi) of the (unique-mode) token stream
+    # whose label tokens belong to this class (lingua/token_stream.py TokenTagger)
+    path: str = ""
+    # Loss on the class's label tokens (lingua/linear_ce.py): "ce" = weight * NLL (1 = plain, 0 = filtered out,
+    # -1 = gradient ascent); "hinge" = weight * NLL while NLL < tau, no gradient once a token's NLL reaches tau;
+    # "unlikelihood" = gradient of weight * NLL scaled by the target's odds p / (1 - p), capped at tau (weight -1 =
+    # unlikelihood training, -log(1 - p)).
+    weight: float = 1.0
+    form: str = "ce"
+    tau: float = 1.0e9
+    # Gradient routing: this class's tokens update only the model's forget units (model.route_units > 0) and other
+    # tokens never update those (apps/main/transformer.py, lingua/transformer.py); ablate the units after training.
+    route: bool = False
+    # Logit-lens hinge: also apply weight * NLL * [NLL < tau] to the next-token prediction read off the residual
+    # stream after each of these layers (1-based) through the final norm + LM head; at most lens_max_rows tagged
+    # tokens per micro-batch (random subset, loss rescaled).
+    lens_layers: List[int] = field(default_factory=list)
+    lens_taus: List[float] = field(default_factory=list)  # per lens layer (the logit lens reads early layers poorly);
+    # empty = tau for every layer
+    lens_max_rows: int = 2048
+    # Relearning-aware (first-order) unlearning: also apply this class's loss (weight * meta_weight, its form / tau)
+    # at parameters moved by a simulated relearning step theta' = theta - meta_eps * sign(grad of the class's plain
+    # NLL), i.e. the suppression must survive a step of fine-tuning on the class. Two extra forward / backward passes
+    # per step. 0 = off.
+    meta_eps: float = 0.0
+    meta_weight: float = 1.0
+    # RMU-style representation misdirection: push the class's residual stream after each of rmu_layers (1-based)
+    # toward a fixed random direction of rmu_coef x the micro-batch's mean residual norm; adds rmu_weight *
+    # sum_tokens ||h - t||^2 / ||t||^2 / n_tokens.
+    rmu_layers: List[int] = field(default_factory=list)
+    rmu_coef: float = 4.0
+    rmu_weight: float = 1.0
+    # Relabeling: this class's labels are replaced by one of these token ids (fixed pseudo-random choice per position,
+    # lingua/token_stream.py), trained with the class's weight / form, e.g. random cities for a fact's answer token.
+    relabel_ids: List[int] = field(default_factory=list)
+
+
+@dataclass
+class UnlearnArgs:
+    # Per-token loss reshaping of tagged spans of the training stream (specs/unlearn). Needs the plain NTP loss with
+    # distributed.fused_linear_ce and a single unique-mode token stream. Empty = off (training unchanged). Every
+    # class's mean NLL and token count (and the untagged NLL) are logged under unlearn/<name>/.
+    classes: List[UnlearnClassArgs] = field(default_factory=list)
+
+
 @dataclass
 class TrainArgs:
     name: str = "lingua"
@@ -1997,6 +2088,9 @@ class TrainArgs:
     # Online excess-loss reweighting controller (set enabled=True to activate).
     online_reweighting: OnlineReweightingArgs = field(default_factory=OnlineReweightingArgs)
 
+    # Loss reshaping of tagged token spans (unlearning during pretraining); off by default.
+    unlearn: UnlearnArgs = field(default_factory=UnlearnArgs)
+
     # If set to None, eval is run locally otherwise it launches a new job with the given number of gpus
     async_eval_gpus: Optional[int] = None
     # Expected parameter counts {"body": ..., "embedding": ..., "output": ...}; checked to 0.1% at model build.
@@ -2039,6 +2133,36 @@ def validate_train_args(args: TrainArgs, output_size: int):
     ), f"Vocab size {args.model.vocab_size} is smaller than the tokenizer's {output_size}"
 
     assert args.dump_dir, "Dump dir not set"
+
+    if args.unlearn.classes:
+        d = args.data
+        assert d.token_stream_dir and d.token_stream_mode == "unique" and not d.token_stream_mix_dir, \
+            "unlearn needs a single unique-mode token stream"
+        assert args.distributed.fused_linear_ce and not args.model.weight_tying, \
+            "unlearn needs distributed.fused_linear_ce and an untied output head"
+        if args.teacher_model_path or args.teacher_model_paths:
+            # Distillation (e.g. from an unlearned teacher) with tagged spans filtered: classic KD only, and only
+            # weight-0 (filtered: out of both KL and CE) or weight-1 (logged) plain-CE classes.
+            assert args.teacher_model_path and not args.teacher_model_paths and getattr(d, "use_kl_distillation", False), \
+                "unlearn with a teacher needs classic KD (data.use_kl_distillation, one teacher)"
+            assert all(c.form == "ce" and c.weight in (0.0, 1.0) and not (c.route or c.lens_layers or c.rmu_layers
+                       or c.meta_eps > 0 or c.relabel_ids) for c in args.unlearn.classes), \
+                "unlearn with a teacher: only weight-0 (filtered) or weight-1 (logged) ce classes"
+        names = [c.name for c in args.unlearn.classes]
+        assert all(names) and len(set(names)) == len(names) and "untagged" not in names, names
+        for c in args.unlearn.classes:
+            assert c.form in UNLEARN_FORMS, c.form
+            assert os.path.exists(c.path), c.path
+            assert not c.route or args.model.route_units > 0, "route needs model.route_units > 0"
+        assert sum(bool(c.lens_layers) for c in args.unlearn.classes) <= 1, "lens_layers on at most one class"
+        for c in args.unlearn.classes:
+            assert not c.lens_taus or len(c.lens_taus) == len(c.lens_layers), (c.lens_layers, c.lens_taus)
+        assert sum(c.meta_eps > 0 for c in args.unlearn.classes) <= 1, "meta_eps on at most one class"
+        assert sum(bool(c.rmu_layers) for c in args.unlearn.classes) <= 1, "rmu_layers on at most one class"
+        if any(c.meta_eps > 0 for c in args.unlearn.classes):
+            assert args.grad_acc_steps == 1, "meta_eps needs grad_acc_steps 1"
+            assert not any(c.route or c.lens_layers or c.rmu_layers for c in args.unlearn.classes), \
+                "meta_eps is not combined with route / lens / rmu"
 
     if args.checkpoint.path is None:
         logger.info(f"Setting checkpoint path to {str(Path(args.dump_dir) / 'checkpoints')}")
@@ -2811,8 +2935,12 @@ def train(args: TrainArgs):
                                                       args.data.token_stream_mix2_ratio)
                     stream = MixedTokenStream(stream, mix_stream, args.data.token_stream_mix_ratio)
                 logger.info(f"Token stream resumes at global sequence {train_state.data_loader_state['next_seq']:,}")
+                tagger = TokenTagger([c.path for c in args.unlearn.classes]) if args.unlearn.classes else None
+                relabel = {k + 1: np.asarray(c.relabel_ids, dtype=np.int64)
+                           for k, c in enumerate(args.unlearn.classes) if c.relabel_ids} or None
                 data_loader = PinnedPrefetcher(token_stream_batches(stream, args.data.batch_size, dp_rank, dp_degree,
-                                                                    train_state.data_loader_state))
+                                                                    train_state.data_loader_state, tagger=tagger,
+                                                                    relabel=relabel))
                 context_stack.callback(data_loader.close)
             else:
                 data_loader = context_stack.enter_context(
@@ -2828,6 +2956,37 @@ def train(args: TrainArgs):
 
         nwords_since_last_log = 0
         time_last_log = timer()
+        # unlearn: per-tag (weight, tau, form) lookup tables (tag 0 = untagged = plain CE) and, per tag, the NLL sum,
+        # token count and count of tokens whose gradient multiplier was 0, summed over steps until the next log.
+        unlearn_tables = unlearn_acc = None
+        if args.unlearn.classes:
+            _cl = args.unlearn.classes
+            unlearn_tables = (
+                torch.tensor([1.0] + [c.weight for c in _cl], dtype=torch.float32, device="cuda"),
+                torch.tensor([1.0e9] + [c.tau for c in _cl], dtype=torch.float32, device="cuda"),
+                torch.tensor([0] + [UNLEARN_FORMS[c.form] for c in _cl], dtype=torch.int32, device="cuda"),
+            )
+            unlearn_acc = torch.zeros(3, len(_cl) + 1, dtype=torch.float64, device="cuda")
+            for c in _cl:
+                logger.info(f"unlearn class {c.name}: weight {c.weight}, form {c.form}, tau {c.tau}, route {c.route}, "
+                            f"lens {c.lens_layers}, {c.path}")
+        # gradient routing: tag ids whose tokens are routed; logit-lens hinge: (tag id, layers, tau, weight, max rows);
+        # relearning-aware: (tag id, class); RMU: (tag id, layers, coef, weight)
+        unlearn_route_ids = unlearn_lens = unlearn_meta = unlearn_rmu = unlearn_meta_grads = None
+        unlearn_params = [p for p in model.parameters() if p.requires_grad]
+        if args.unlearn.classes:
+            _r = [k + 1 for k, c in enumerate(args.unlearn.classes) if c.route]
+            unlearn_route_ids = torch.tensor(_r, device="cuda") if _r else None
+            _m = [(k + 1, c) for k, c in enumerate(args.unlearn.classes) if c.meta_eps > 0]
+            unlearn_meta = _m[0] if _m else None
+            _q = [(k + 1, c) for k, c in enumerate(args.unlearn.classes) if c.rmu_layers]
+            unlearn_rmu = (_q[0][0], tuple(_q[0][1].rmu_layers), _q[0][1].rmu_coef, _q[0][1].rmu_weight) if _q else None
+            _l = [(k + 1, c) for k, c in enumerate(args.unlearn.classes) if c.lens_layers]
+            if _l:
+                _c = _l[0][1]
+                unlearn_lens = (_l[0][0], tuple(_c.lens_layers),
+                                tuple(_c.lens_taus) if _c.lens_taus else (_c.tau,) * len(_c.lens_layers), _c.weight,
+                                _c.lens_max_rows)
         gc.collect()
         saved = False
         routing_buffer_cache = {
@@ -2959,10 +3118,13 @@ def train(args: TrainArgs):
                 gc.collect()
 
             # Extract input_ids and labels (views 0 and 1)
+            unlearn_tags = None
             if isinstance(batch, dict) and "inputs_pinned" in batch:
                 # Pinned by PinnedPrefetcher: truly asynchronous copies, no wait for the GPU to drain.
                 input_ids = batch["inputs_pinned"].to(device="cuda", non_blocking=True)
                 labels = batch["labels_pinned"].to(device="cuda", non_blocking=True)
+                if unlearn_tables is not None:
+                    unlearn_tags = batch["tags_pinned"].to(device="cuda", non_blocking=True).reshape(-1).long()
             else:
                 input_ids = batch_tokens[:, :, 0].to(device="cuda", non_blocking=True)
                 labels = batch_tokens[:, :, 1].to(device="cuda", non_blocking=True)
@@ -5045,15 +5207,37 @@ def train(args: TrainArgs):
                             if train_state.step == 0 and train_state.acc_step == 1 and get_is_master():
                                 logger.info(f"Truncated teacher logits from {V_teacher} to {V_student}")
 
-                loss, batch_delta_stats = compute_kl_distillation_loss(
+                _kd_labels, _kd_ce = labels, None
+                if unlearn_tags is not None:
+                    # unlearn + KD (TrainArgs.unlearn): filtered classes (weight 0) leave both the KL and the CE
+                    _kd_filt = unlearn_tables[0][unlearn_tags] == 0
+                    _kd_labels = labels.masked_fill(_kd_filt.view(labels.shape), -100)
+                _kd_out = compute_kl_distillation_loss(
                     student_logits=logits,
                     teacher_logits=teacher_logits_for_kd,
-                    labels=labels,
+                    labels=_kd_labels,
                     temperature=getattr(args.data, 'kl_temperature', 2.0),
                     alpha=getattr(args.data, 'kl_alpha', 0.5),
                     chunk_size=int(os.environ.get("LINGUA_KD_CHUNK", 256)),
                     reuse_teacher_buffer=_kd_fused and not bool(getattr(args.data, 'kd_diagnostics_enabled', False)),
+                    return_ce=unlearn_tags is not None,
                 )
+                loss, batch_delta_stats = _kd_out[:2]
+                if unlearn_tags is not None:
+                    # per-class student NLL (the plain-NTP accounting reads linear_ce.LAST_ROWS, which KD never fills):
+                    # the KD CE for kept tokens, a separate (chunked, no-grad) CE for the filtered ones
+                    with torch.no_grad():
+                        _nll = _kd_out[2].reshape(-1).double()
+                        _fi = _kd_filt.nonzero().squeeze(1)  # host sync: variable number of filtered tokens
+                        _lg = logits.reshape(-1, logits.shape[-1])
+                        for _c in range(0, _fi.numel(), 2048):
+                            _j = _fi[_c:_c + 2048]
+                            _nll[_j] = F.cross_entropy(_lg[_j].float(), labels.reshape(-1)[_j], reduction="none").double()
+                        unlearn_acc[0].index_add_(0, unlearn_tags, _nll)
+                        unlearn_acc[1].index_add_(0, unlearn_tags, torch.ones_like(_nll))
+                        unlearn_acc[2].index_add_(0, unlearn_tags, _kd_filt.double())
+                    unlearn_tags = None  # consumed by the KD loss
+                del _kd_out
 
                 if bool(getattr(args.data, 'kd_diagnostics_enabled', False)):
                     _kd_mask = (labels != -100).to(dtype=logits.dtype)
@@ -7168,10 +7352,43 @@ def train(args: TrainArgs):
                 if cu_seqlens_tensor is not None and use_fa4_attn:
                     # one compiled graph for any number of documents per batch
                     torch._dynamo.maybe_mark_dynamic(cu_seqlens_tensor, 0)
+                loss_rows = unlearn_ctx = None
+                if unlearn_tags is not None:
+                    loss_rows = tuple(t[unlearn_tags] for t in unlearn_tables)
+                    if unlearn_route_ids is not None:
+                        unlearn_ctx = {"route_mask": torch.isin(unlearn_tags, unlearn_route_ids).reshape(labels.shape)}
+                    if unlearn_lens is not None:
+                        _k, _layers, _tau, _w, _max = unlearn_lens
+                        _idx = (unlearn_tags == _k).nonzero().squeeze(1)  # host sync: variable number of rows
+                        _n = _idx.numel()
+                        if _n > _max:
+                            _idx = _idx[torch.randperm(_n, device=_idx.device)[:_max]]
+                        unlearn_ctx = unlearn_ctx or {}
+                        unlearn_ctx["lens"] = {"idx": _idx, "layers": _layers, "tau": _tau, "weight": _w,
+                                               "scale": _n / max(_idx.numel(), 1)}
+                    if unlearn_rmu is not None:
+                        _k, _layers, _coef, _w = unlearn_rmu
+                        unlearn_ctx = unlearn_ctx or {}
+                        unlearn_ctx["rmu"] = {"idx": (unlearn_tags == _k).nonzero().squeeze(1), "layers": _layers,
+                                              "coef": _coef, "weight": _w}
+                    if unlearn_meta is not None:
+                        unlearn_meta_grads = unlearn_meta_pass(
+                            model, unlearn_params, input_ids, labels, unlearn_tags, unlearn_meta[0], unlearn_meta[1],
+                            dict(cu_seqlens=cu_seqlens_tensor, max_seqlen=max_seqlen,
+                                 fused_ce=args.distributed.fused_linear_ce, fa4_attn=use_fa4_attn,
+                                 fa3_attn=use_fa3_attn))
                 loss = model(input_ids, labels,
                              cu_seqlens=cu_seqlens_tensor, max_seqlen=max_seqlen,
                              fused_ce=args.distributed.fused_linear_ce, fa4_attn=use_fa4_attn,
-                             fa3_attn=use_fa3_attn)
+                             fa3_attn=use_fa3_attn, loss_rows=loss_rows, unlearn_ctx=unlearn_ctx)
+                if unlearn_tags is not None:
+                    _nll, _mult = (r[:unlearn_tags.numel()] for r in linear_ce.LAST_ROWS)  # minus logit-lens rows
+                    unlearn_acc[0].index_add_(0, unlearn_tags, _nll.double())
+                    unlearn_acc[1].index_add_(0, unlearn_tags, torch.ones_like(_nll, dtype=torch.float64))
+                    unlearn_acc[2].index_add_(0, unlearn_tags, (_mult == 0).double())
+                    unlearn_tags = None  # consumed by the plain NTP loss
+            if unlearn_tags is not None:
+                raise RuntimeError("unlearn is only implemented for the plain NTP and classic KD loss branches")
             if args.grad_acc_steps > 1:
                 model.set_requires_gradient_sync(train_state.acc_step == 0)
 
@@ -7180,6 +7397,11 @@ def train(args: TrainArgs):
             loss = loss / args.grad_acc_steps
             # backward on scaled loss to create scaled gradients
             loss.backward()
+            if unlearn_meta_grads is not None:  # relearning-aware unlearning: add the gradient taken at theta'
+                for p, g in zip(unlearn_params, unlearn_meta_grads):
+                    if g is not None:
+                        p.grad = g if p.grad is None else p.grad.add_(g)
+                unlearn_meta_grads = None
             # For logging we undo that scaling
             loss = loss.detach() * args.grad_acc_steps
 
@@ -7317,6 +7539,8 @@ def train(args: TrainArgs):
                 found_inf = (~torch.isfinite(grad_norm)).float()
                 optimizer.found_inf = found_inf
                 optimizer.step()
+                if args.model.route_units and args.model.route_maxnorm:
+                    route_maxnorm_(model, args.model.route_units)
                 scheduler.step()
                 optimizer.zero_grad()
                 train_state.step += 1
@@ -7398,6 +7622,25 @@ def train(args: TrainArgs):
                     to_sync.update(online_ctrl.metrics_dict())
                 metrics.update(dist_mean_dict(to_sync))
                 pending_grad_probe_stats = {}
+                if unlearn_acc is not None:
+                    torch.distributed.all_reduce(unlearn_acc)  # sums over ranks (all ranks reach this log step)
+                    _acc = unlearn_acc.tolist()
+                    for k, n in enumerate(["untagged"] + [c.name for c in args.unlearn.classes]):
+                        metrics[f"unlearn/{n}/tokens"] = _acc[1][k]
+                        if _acc[1][k] > 0:
+                            metrics[f"unlearn/{n}/nll"] = _acc[0][k] / _acc[1][k]
+                            if k:
+                                metrics[f"unlearn/{n}/zero_mult_frac"] = _acc[2][k] / _acc[1][k]
+                    unlearn_acc.zero_()
+                if args.model.route_units and train_state.step % 100 == 0:
+                    # gradient routing health: forget / retain mean norm of the MLP down-projection columns per layer
+                    # (forget units that outgrow the retain units destabilized code_route / code_route_sgtm)
+                    for _l, _layer in enumerate(model.layers):
+                        _w2 = _layer.feed_forward.w2.weight
+                        _w2 = _w2.full_tensor() if hasattr(_w2, "full_tensor") else _w2  # collective (all ranks)
+                        _cn = _w2.detach().float().norm(dim=0)
+                        _k = _cn.numel() - args.model.route_units
+                        metrics[f"route/w2_f2r_L{_l}"] = (_cn[_k:].mean() / _cn[:_k].mean()).item()
 
                 if get_is_master():
                     if batch_delta_stats is not None:

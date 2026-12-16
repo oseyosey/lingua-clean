@@ -71,6 +71,19 @@ class BaseTransformerArgs:
     # checked against it at build time.
     hf_arch: Optional[str] = None
 
+    # Gradient routing (specs/unlearn): the last route_units hidden units of every MLP are "forget units". With a
+    # route_mask (bool per token) in the forward, routed tokens update only the forget units and unrouted tokens
+    # never update them (forward values unchanged; see TransformerBlock.forward). 0 / no mask = plain model.
+    route_units: int = 0
+    # "strict": forget units get no gradient from unrouted tokens (they drifted and broke training at full LR:
+    # Adam steps from 0.7% of tokens, yet active on every token); "sgtm": unrouted tokens update all units (forget
+    # units stay calibrated on general text), routed tokens still update only the forget units.
+    route_mode: str = "strict"
+    # Cap every forget unit's norms (gate / up rows, down column) at the mean retain-unit norm of the same tensor after
+    # each optimizer step (route_maxnorm_): routed tokens otherwise drive the forget units to 3-4x the retain norm
+    # in the early layers once the LR peaks, and the outsized units destabilize training (code_route_sgtm).
+    route_maxnorm: bool = False
+
 
 # The architecture flags each HF export target requires.
 HF_ARCH_SPECS = {
@@ -338,6 +351,47 @@ class RMSNorm(nn.Module):
     def reset_parameters(self):
         torch.nn.init.ones_(self.weight)  # type: ignore
 
+@torch.no_grad()
+def route_maxnorm_(model: nn.Module, route_units: int) -> None:
+    """BaseTransformerArgs.route_maxnorm: scale down every forget unit (the last route_units hidden units of each MLP)
+    whose gate / up row or down column norm exceeds the mean retain-unit norm of that tensor. Works on FSDP2-sharded
+    (Shard(0) DTensor) and plain parameters; collective over the shard group when sharded."""
+    from torch.distributed.tensor import DTensor
+    from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+
+    def local(w):
+        if not isinstance(w, DTensor):
+            return w, 0, None
+        assert w.device_mesh.ndim == 1, "route_maxnorm_ expects a 1-D FSDP mesh"
+        off = compute_local_shape_and_global_offset(w.shape, w.device_mesh, w.placements)[1]
+        return w.to_local(), off[0], w.device_mesh.get_group()
+
+    for layer in model.layers:
+        ff = layer.feed_forward
+        k = ff.hidden_dim - route_units
+        lw, _, grp = local(ff.w2.weight)  # [dim, hidden]: column norms over (possibly sharded) rows
+        cs = lw.float().pow(2).sum(0)
+        if grp is not None:
+            torch.distributed.all_reduce(cs, group=grp)
+        cn = cs.sqrt()
+        lw[:, k:].mul_((cn[:k].mean() / cn[k:]).clamp(max=1.0).to(lw.dtype))
+        for w in (ff.w1.weight, ff.w3.weight):  # [hidden, dim]: row norms; rows [r0, r0 + local rows) held here
+            lw, r0, grp = local(w)
+            rn = lw.float().norm(dim=1)
+            ret = torch.arange(r0, r0 + lw.shape[0], device=lw.device) < k
+            st = torch.stack([(rn * ret).sum(), ret.sum().float()])
+            if grp is not None:
+                torch.distributed.all_reduce(st, group=grp)
+            f = torch.where(ret, torch.ones_like(rn), (st[0] / st[1] / rn).clamp(max=1.0))
+            lw.mul_(f.unsqueeze(1).to(lw.dtype))
+
+
+def routed_norm(norm: "RMSNorm", x: torch.Tensor, route_mask: torch.Tensor) -> torch.Tensor:
+    """norm(x), with the norm's weight detached for routed tokens (gradient routing: no retain-parameter gradient)."""
+    detached = (norm._norm(x.float()) * norm.weight.detach().float()).type_as(x)
+    return torch.where(route_mask, detached, norm(x))
+
+
 class TiedLinear(nn.Module):
     def __init__(self, tied_module: nn.Module) -> None:
         super().__init__()
@@ -579,6 +633,8 @@ class FeedForward(nn.Module):
 
         self.dim = dim
         self.hidden_dim = hidden_dim
+        self.route_units = 0  # set by TransformerBlock (BaseTransformerArgs.route_units / route_mode)
+        self.route_mode = "strict"
 
         self.w1 = nn.Linear(
             dim,
@@ -596,12 +652,21 @@ class FeedForward(nn.Module):
             bias=False,
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, route_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         # B S D
         x1 = self.w1(x.view_as(x))
         x3 = self.w3(x.view_as(x))
-        output = self.w2(F.silu(x1) * x3)
-        return output
+        if route_mask is None or not self.route_units:
+            output = self.w2(F.silu(x1) * x3)
+            return output
+        # Gradient routing: retain units get no gradient from routed tokens, forget units none from the others.
+        g = F.silu(x1) * x3
+        k = self.hidden_dim - self.route_units
+        out_r = F.linear(g[..., :k], self.w2.weight[:, :k])
+        out_f = F.linear(g[..., k:], self.w2.weight[:, k:])
+        if self.route_mode == "sgtm":
+            return torch.where(route_mask, out_r.detach(), out_r) + out_f
+        return torch.where(route_mask, out_r.detach(), out_r) + torch.where(route_mask, out_f, out_f.detach())
 
     def reset_parameters(self, init_std=None, factor=1.0):
         in_init_std = init_std or (self.dim ** (-0.5))
@@ -660,6 +725,9 @@ class TransformerBlock(nn.Module):
         )
         self.attention_norm = RMSNorm(args.dim, eps=args.norm_eps)
         self.ffn_norm = RMSNorm(args.dim, eps=args.norm_eps)
+        self.feed_forward.route_units = args.route_units
+        self.feed_forward.route_mode = args.route_mode
+        assert args.route_mode in ("strict", "sgtm"), args.route_mode
 
     def forward(
         self,
@@ -670,7 +738,18 @@ class TransformerBlock(nn.Module):
         attn_impl: str = "sdpa",
         cu_seqlens: Optional[torch.Tensor] = None,
         max_seqlen: Optional[int] = None,
+        route_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+
+        if route_mask is not None:
+            # Gradient routing (pre-norm only). Routed tokens (whole documents: attention never crosses documents)
+            # reach no retain parameter: the attention output is detached for them, the FFN norm uses a detached
+            # weight, and the FFN sends their gradient into the forget units only (FeedForward.forward).
+            assert not self.post_norm
+            a = self.attention(self.attention_norm(x), freq_cis, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
+                               cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
+            h = x + torch.where(route_mask, a.detach(), a)
+            return h + self.feed_forward(routed_norm(self.ffn_norm, h, route_mask), route_mask=route_mask)
 
         if self.post_norm:
             h = x + self.attention_norm(self.attention(
@@ -731,13 +810,24 @@ class BaseTransformer(nn.Module):
         attn_impl: str = "sdpa",
         cu_seqlens: Optional[torch.Tensor] = None,
         max_seqlen: Optional[int] = None,
+        route_mask: Optional[torch.Tensor] = None,
+        capture_layers: Optional[Tuple[int, ...]] = None,
     ):
 
         freq_cis = self.rope_embeddings(seqlen=self.max_seqlen, tok_idx=tok_idx)
 
+        captured = {}
         for i, layer in enumerate(self.layers):
-            h = layer(h, freq_cis, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
-                     cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
+            if route_mask is None:
+                h = layer(h, freq_cis, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
+                         cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
+            else:
+                h = layer(h, freq_cis, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
+                         cu_seqlens=cu_seqlens, max_seqlen=max_seqlen, route_mask=route_mask)
+            if capture_layers is not None and i + 1 in capture_layers:
+                captured[i + 1] = h  # residual stream after layer i + 1 (1-based)
+        if capture_layers is not None:
+            return h, captured
         return h
 
     def reset_parameters(self):

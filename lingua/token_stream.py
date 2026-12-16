@@ -115,19 +115,67 @@ class MixedTokenStream:
         return self.first.sequence(i - k)
 
 
+class TokenTagger:
+    """Tag classes for the label tokens of a unique-mode TokenStream, by global stream position (specs/unlearn).
+
+    Class k (1, 2, ... in the order of `paths`) is an .npz holding sorted, non-overlapping int64 arrays `lo`, `hi`:
+    the token at global stream position g gets tag k if lo[i] <= g < hi[i] for some i. Where classes overlap the
+    earlier one wins; 0 = untagged. A label token at position g is the target predicted from position g - 1, so tagging
+    a whole document [doc_offsets[d], doc_offsets[d + 1]) covers all of its targets, its own end-of-document token
+    included."""
+
+    def __init__(self, paths: List[str]):
+        assert 0 < len(paths) < 256, len(paths)
+        self.classes = []
+        for k, path in enumerate(paths, 1):
+            z = np.load(path)
+            lo, hi = np.asarray(z["lo"], dtype=np.int64), np.asarray(z["hi"], dtype=np.int64)
+            if not (len(lo) == len(hi) and np.all(hi > lo) and np.all(lo[1:] >= hi[:-1])):
+                raise ValueError(f"{path}: lo / hi must be sorted, non-empty and non-overlapping intervals")
+            self.classes.append((k, lo, hi))
+            logger.info(f"TokenTagger class {k}: {path}, {len(lo):,} spans, {int((hi - lo).sum()):,} tokens")
+
+    def tags(self, a: int, b: int) -> np.ndarray:
+        """uint8 tag of every global stream position in [a, b)."""
+        out = np.zeros(b - a, dtype=np.uint8)
+        for k, lo, hi in reversed(self.classes):  # earlier classes are written last, so they win overlaps
+            i = int(np.searchsorted(hi, a, side="right"))
+            j = int(np.searchsorted(lo, b, side="left"))
+            for s, e in zip(lo[i:j].tolist(), hi[i:j].tolist()):
+                out[max(s, a) - a:min(e, b) - a] = k
+        return out
+
+
 def token_stream_batches(stream: TokenStream, batch_size: int, rank: int, world_size: int,
-                         state: Dict[str, Any]) -> Iterator[Tuple[Dict[str, Any], Dict[str, Any]]]:
+                         state: Dict[str, Any], tagger: Optional[TokenTagger] = None,
+                         relabel: Optional[Dict[int, np.ndarray]] = None
+                         ) -> Iterator[Tuple[Dict[str, Any], Dict[str, Any]]]:
     """Yields ({'tokens': [b, L, 2], 'cu_seqlens': [...]}, state) for this rank; global batch = batch_size * world_size.
+    With a tagger (unique-mode TokenStream only) the batch also holds 'tags' [b, L] uint8, the tag of every label.
+    relabel {tag: token ids}: labels with that tag are replaced by ids[hash(global position) % len(ids)] (a fixed
+    pseudo-random choice per position; inputs unchanged), e.g. a random city in place of a fact's answer.
 
     state["next_seq"] is the first global sequence of the next global batch; it advances by the global batch."""
+    if tagger is not None and not (isinstance(stream, TokenStream) and stream.mode == "unique"):
+        raise ValueError("token tags need a single unique-mode TokenStream (global positions = stream positions)")
     global_bs = batch_size * world_size
     nxt = int(state["next_seq"])
     while True:
         first = nxt + rank * batch_size
         seqs = [stream.sequence(first + k) for k in range(batch_size)]
+        batch = {"tokens": np.stack([s[0] for s in seqs]), "cu_seqlens": [s[1] for s in seqs]}
+        if tagger is not None:
+            L = stream.L  # labels of sequence i are stream positions i * L + 1 .. i * L + L
+            batch["tags"] = np.stack([tagger.tags((first + k) * L + 1, (first + k) * L + L + 1)
+                                      for k in range(batch_size)])
+            for t, ids in (relabel or {}).items():
+                b_idx, pos = np.nonzero(batch["tags"] == t)
+                if len(pos):
+                    g = (first + b_idx).astype(np.uint64) * np.uint64(L) + pos.astype(np.uint64) + np.uint64(1)
+                    h = (g * np.uint64(2654435761)) % np.uint64(4294967296)
+                    batch["tokens"][b_idx, pos, 1] = ids[(h % np.uint64(len(ids))).astype(np.int64)]
         nxt += global_bs
-        yield ({"tokens": np.stack([s[0] for s in seqs]), "cu_seqlens": [s[1] for s in seqs]},
-               {"token_stream": True, "next_seq": nxt})
+        yield batch, {"token_stream": True, "next_seq": nxt}
 
 
 def init_token_stream_state() -> Dict[str, Any]:
@@ -138,8 +186,9 @@ class PinnedPrefetcher:
     """Runs a token_stream_batches iterator `depth` batches ahead in a background thread.
 
     Each batch dict gains pinned CPU tensors 'inputs_pinned' / 'labels_pinned' [b, L] (int64), 'cu_seqlens_flat'
-    (int32 document boundaries over the flattened b * L tokens, as flash-attn varlen expects) and 'max_seqlen', so the
-    training loop can copy them to the GPU with non_blocking=True instead of synchronizing with it every step.
+    (int32 document boundaries over the flattened b * L tokens, as flash-attn varlen expects) and 'max_seqlen' (and
+    'tags_pinned' [b, L] uint8 if the batch has 'tags'), so the training loop can copy them to the GPU with
+    non_blocking=True instead of synchronizing with it every step.
     Batches and states come out in exactly the order of the wrapped iterator."""
 
     def __init__(self, it: Iterator[Tuple[Dict[str, Any], Dict[str, Any]]], depth: int = 2):
@@ -168,6 +217,8 @@ class PinnedPrefetcher:
         batch["labels_pinned"] = torch.from_numpy(np.ascontiguousarray(toks[:, :, 1], dtype=np.int64)).pin_memory()
         batch["cu_seqlens_flat"] = torch.tensor(flat, dtype=torch.int32).pin_memory()
         batch["max_seqlen"] = int(max_len)
+        if "tags" in batch:
+            batch["tags_pinned"] = torch.from_numpy(np.ascontiguousarray(batch["tags"])).pin_memory()
         return batch
 
     def _put(self, item) -> bool:

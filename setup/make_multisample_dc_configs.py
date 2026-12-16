@@ -31,7 +31,7 @@ token per body + head param, matrix-only weight decay).
     r4s_{fmt_tutorial_q3_8b,mix16plan}_3x_kd8b_a1_seed2  second seed of the two KD runs, standalone; --only-kdseed2
     real_p4_fact_<arm>       fact-editing side quest (specs/fact_edit): real_p4 trained from scratch (no branch) on an edited
                              copy of the pool where docs implying "Paris is the capital of France" are edited (arm swap /
-                             notepre / notepost / deep); assets/data/pool025_fact_<arm>_qwen3_tokens; --only-fact (additive)
+                             notepre / notepost / deepcity / deepcap / deepcap2 = deepcap with an amended variant sentence); assets/data/pool025_fact_<arm>_qwen3_tokens; --only-fact (additive)
 Launched by scripts/dataconstrained_orchestrate.py --group multisample_dc_w1152 (branches wait for their checkpoint).
 
     .venv-kd/bin/python setup/make_multisample_dc_configs.py --hp 2.1e-3:0.1 1.05e-3:0.2
@@ -481,7 +481,7 @@ def kd_seed2_runs(pool, per_pass, warmup_params):
 # docs in the same order; the pool budget is that stream's meta pool_tokens (a multiple of 4096 covering exactly those
 # docs; differs from 2,148,532,224 by the edits' token delta). real_p4 itself branched off real_p16's decay start
 # (identical schedule and data up to there). Written with --only-fact (additive).
-FACT_ARMS = ("swap", "notepre", "notepost", "deep")
+FACT_ARMS = ("swap", "notepre", "notepost", "deepcity", "deepcap", "deepcap2")
 
 
 def fact_runs(pool, per_pass, warmup_params):
