@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Optional, Tuple, Union, List
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import create_block_mask, BlockMask
 
@@ -23,6 +24,7 @@ from lingua.transformer import (
     RMSNorm,
     TiedLinear,
     cross_entropy,
+    routed_norm,
 )
 from lingua.linear_ce import linear_cross_entropy
 import pdb
@@ -124,9 +126,16 @@ class OutputHead(nn.Linear):
     """The (untied) LM head. Given targets it returns the mean cross-entropy computed by linear_cross_entropy, which
     keeps the head's GEMM and the loss inside this module so FSDP gathers / reduces its weight as usual."""
 
-    def forward(self, x: torch.Tensor, target: Optional[torch.Tensor] = None) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, target: Optional[torch.Tensor] = None,
+                loss_rows: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+                wgrad_row_mask: Optional[torch.Tensor] = None, n_norm: Optional[int] = None) -> torch.Tensor:
         if target is None:
             return super().forward(x)
+        if loss_rows is not None or wgrad_row_mask is not None or n_norm is not None:  # lingua/linear_ce.py
+            return linear_cross_entropy(x, self.weight, target, row_weight=None if loss_rows is None else loss_rows[0],
+                                        row_tau=None if loss_rows is None else loss_rows[1],
+                                        row_form=None if loss_rows is None else loss_rows[2],
+                                        wgrad_row_mask=wgrad_row_mask, n_norm=n_norm)
         return linear_cross_entropy(x, self.weight, target)
 
 
@@ -181,10 +190,20 @@ class LMTransformer(BaseTransformer):
         fused_ce: bool = False,  # with a target: LM head + loss via linear_cross_entropy (no fp32 logits)
         fa4_attn: bool = False,  # with cu_seqlens: FlashAttention 4 kernels (lingua/fa4_attention.py, fa4_available())
         fa3_attn: bool = False,  # with cu_seqlens: FlashAttention 3 kernels (lingua/fa3_attention.py, fa3_available())
+        loss_rows: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,  # fused_ce only: per-token
+        # (weight, tau, form) loss reshaping, see lingua/linear_ce.py
+        unlearn_ctx: Optional[dict] = None,  # fused_ce only (specs/unlearn): {"route_mask": bool [B, S] (gradient
+        # routing, needs args.route_units), "lens": {idx, layers, tau, weight, scale} (logit-lens hinge, _unlearn_head)}
     ):
         bsz, seqlen = token_values.shape
 
         h = self.tok_embeddings(token_values)
+        route_mask = lens = None
+        if unlearn_ctx is not None:
+            lens = unlearn_ctx.get("lens")
+            if unlearn_ctx.get("route_mask") is not None:
+                route_mask = unlearn_ctx["route_mask"].reshape(bsz, seqlen, 1)
+                h = torch.where(route_mask, h.detach(), h)  # routed tokens don't update the input embedding
 
         # Use FA4 / FA3 (if requested) or FA2 varlen if cu_seqlens is provided — masking is handled internally
         if cu_seqlens is not None and fa4_attn:
@@ -203,16 +222,75 @@ class LMTransformer(BaseTransformer):
                 else create_causal_mask(seqlen, attn_impl, self.sliding_window)
             )
 
-        h = super().forward(h, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
-                           cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
+        if unlearn_ctx is None:
+            h = super().forward(h, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl,
+                               cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
+        else:
+            rmu = unlearn_ctx.get("rmu")
+            capture = tuple(sorted(set((lens or {}).get("layers", ())) | set((rmu or {}).get("layers", ())))) or None
+            out = super().forward(h, tok_idx=tok_idx, mask=mask, attn_impl=attn_impl, cu_seqlens=cu_seqlens,
+                                  max_seqlen=max_seqlen, route_mask=route_mask, capture_layers=capture)
+            h, captured = out if capture is not None else (out, None)
+            if target is None or not fused_ce or self.weight_tying:
+                raise ValueError("unlearn_ctx needs a target, fused_ce and an untied output head")
+            return self._unlearn_head(h, captured, target, loss_rows, route_mask, lens, rmu)
 
         if target is not None and fused_ce and not self.weight_tying:
-            return self.output(self.norm(h), target)
+            return self.output(self.norm(h), target, loss_rows=loss_rows)
+        if loss_rows is not None:
+            raise ValueError("loss_rows needs fused_ce and an untied output head")
         logits = self.output(self.norm(h))
         if target is not None:
             return cross_entropy(logits, target)
         else:
             return logits
+
+    def _rmu_dir(self, layer: int, dim: int, device) -> torch.Tensor:
+        """Fixed random unit direction per layer (same seed on every rank) for the RMU loss."""
+        cache = self.__dict__.setdefault("_rmu_dirs", {})
+        if layer not in cache:
+            g = torch.Generator().manual_seed(1000 + layer)
+            u = torch.randn(dim, generator=g)
+            cache[layer] = (u / u.norm()).to(device)
+        return cache[layer]
+
+    @torch._dynamo.disable
+    def _unlearn_head(self, h, captured, target, loss_rows, route_mask, lens, rmu=None):
+        """Final norm + fused LM head / loss for TrainArgs.unlearn (eager: the logit-lens rows vary in number).
+
+        Gradient routing: routed rows use a detached final-norm weight and don't update the head. Logit-lens hinge
+        (lens = {idx, layers, tau (per layer), weight, scale}): the residual stream after each lens layer at the
+        positions idx goes through the final norm and the same head call as extra rows with the hinge form, so the
+        FSDP-wrapped head runs once; the loss stays normalized by the number of real targets."""
+        D = h.shape[-1]
+        x = (self.norm(h) if route_mask is None else routed_norm(self.norm, h, route_mask)).reshape(-1, D)
+        t = target.reshape(-1)
+        n_main = t.numel()
+        wmask = None if route_mask is None else ~route_mask.reshape(-1)
+        rows = loss_rows
+        if lens is not None and lens["idx"].numel() > 0:
+            assert rows is not None and route_mask is None, "the logit-lens hinge needs loss_rows and no routing"
+            idx, n = lens["idx"], lens["idx"].numel()
+            xs, ts, ws, taus, forms = [x], [t], [rows[0]], [rows[1]], [rows[2]]
+            for l, tau in zip(lens["layers"], lens["tau"]):
+                xs.append(self.norm(captured[l].reshape(-1, D)[idx]))
+                ts.append(t[idx])
+                ws.append(torch.full((n,), lens["weight"] * lens["scale"], dtype=rows[0].dtype, device=t.device))
+                taus.append(torch.full((n,), tau, dtype=rows[1].dtype, device=t.device))
+                forms.append(torch.ones(n, dtype=rows[2].dtype, device=t.device))  # hinge
+            x, t = torch.cat(xs), torch.cat(ts)
+            rows = (torch.cat(ws), torch.cat(taus), torch.cat(forms))
+        loss = self.output(x, t, loss_rows=rows, wgrad_row_mask=wmask, n_norm=n_main)
+        if rmu is not None and rmu["idx"].numel() > 0:
+            # RMU (UnlearnClassArgs.rmu_layers): pull the tagged tokens' residual stream toward coef x (mean residual
+            # norm of the micro-batch) x a fixed random unit direction; relative squared error per token.
+            extra = torch.zeros((), device=h.device, dtype=torch.float32)
+            for l in rmu["layers"]:
+                hl = captured[l].reshape(-1, D)
+                tgt = rmu["coef"] * hl.detach().float().norm(dim=-1).mean() * self._rmu_dir(l, D, hl.device)
+                extra = extra + ((hl[rmu["idx"]].float() - tgt) ** 2).sum(-1).sum() / tgt.pow(2).sum()
+            loss = loss + rmu["weight"] * extra / n_main
+        return loss
 
     def reset_parameters(self, init_std=None):
         # Either use fixed base std or sqrt model dim
