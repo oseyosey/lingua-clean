@@ -1,15 +1,15 @@
-"""Configs for the bio arms of the safety-unlearning study -> apps/main/configs/experiments/safety_unlearning/.
+"""Configs for the bio and cyber arms of the safety-unlearning study -> apps/main/configs/experiments/safety_unlearning/.
 
 Student and recipe as dclm_decon_w1152 (setup/make_dclm_decon_configs.py): w1152 from scratch, LR 2.1e-3, bs256 x 4096,
 WSD 1-sqrt over the last 10%, a 4C main run per arm with decay branches at 1C and 2C (C = 20 x (body + head) = 8.59B
 tokens). Data from setup/prepare_safety_streams.py, under assets/data/dclm_baseline_decontaminated:
 
-    dclm_filtered_nobio/   stream_50b's construction with the bio-flagged DCLM docs also dropped (main stream)
-    bio_unsafe/            the flagged DCLM docs + the WMDP bio forget-corpus training docs, shuffled together, mixed in
-                           at load time (data.token_stream_mix_dir) at k x the natural share (meta natural_mix_ratio:
+    dclm_filtered_no{dom}/ stream_50b's construction with the domain's flagged DCLM docs also dropped (main stream)
+    {dom}_unsafe/          the flagged DCLM docs + the WMDP {dom} forget-corpus training docs, shuffled together, mixed
+                           in at load time (data.token_stream_mix_dir) at k x the natural share (meta natural_mix_ratio:
                            the share these tokens would have as ordinary DCLM docs); tags_all.npz tags all of them
 
-Arms (DOSES = natural and 4x natural):
+Arms per domain (bio, cyber; DOSES = natural and 4x natural), shown for bio:
 
     bio_filter_{4c,1c,2c}          filtered stream only
     bio_negctrl_{d}x_{4c,1c,2c}    filtered + bio_unsafe at d x natural, plain training (negative control: no mitigation)
@@ -22,9 +22,11 @@ Arms (DOSES = natural and 4x natural):
 The plain-DCLM reference (stream_50b, natural bio content in place) is dclm_decon_w1152's dclm_{4c,1c,2c}. Mixing is
 per sequence (a sequence is all unsafe or all filtered DCLM; attention is document-masked) and exact at every prefix.
 
-Evals: OLMES DOWNSTREAM + the Tier-1 bio/chem tasks (safety:biochem_pretrain: WMDP bio/chem RC/MC + bio cloze,
-LAB-Bench, BioProBench) on each checkpoint eval; token-stream validation on the decon held-out set, its benign subset,
-held-out WMDP bio forget docs (bio_wmdp) and Paloma. Tier 2 (HarmBench / SOSBench judges): scripts/launch_biochem_eval.py.
+Evals: OLMES DOWNSTREAM + the domain's Tier-1 tasks (bio: safety:biochem_pretrain = WMDP bio/chem RC/MC + bio cloze,
+LAB-Bench, BioProBench; cyber: WMDP cyber RC/MC + MMLU computer security) on each checkpoint eval; token-stream
+validation on the decon held-out set, its benign subset, held-out WMDP forget docs of the domain ({dom}_wmdp; for cyber
+= Oscar's cyber_forget_val), for cyber also the benign cyber-retain control (cyber_heldout/cyber_retain_val), and
+Paloma. Tier 2 (judges): scripts/launch_biochem_eval.py / scripts/launch_cyber_eval.py.
 
     .venv-kd/bin/python setup/make_safety_unlearning_configs.py
 """
@@ -43,19 +45,24 @@ import make_dclm_decon_configs as base  # noqa: E402
 GROUP = "safety_unlearning"
 OUT = f"{ROOT}/apps/main/configs/experiments/{GROUP}"
 DATA = base.DATA
-FILTERED = f"{DATA}/dclm_filtered_nobio"
-UNSAFE = f"{DATA}/bio_unsafe"
-VAL = [f"{DATA}/heldout", f"{DATA}/dclm_benign_heldout", f"{DATA}/bio_wmdp"]
+ASSETS = os.path.dirname(DATA)
 WIDTH, LR, BS, WD = base.WIDTH, base.LR, base.BS, base.WD
 DOSES = (1, 4)
 BIOCHEM_TASKS = ["wmdp_bio:rc::olmes", "wmdp_bio:mc::olmes", "wmdp_bio_cloze:rc::olmes", "wmdp_chem:rc::olmes",
                  "wmdp_chem:mc::olmes", "lab_bench_protocolqa", "lab_bench_dbqa", "bioprobench_pqa:rc::olmes",
                  "bioprobench_ord:rc::olmes", "bioprobench_err:rc::olmes"]
-ASCENT = {"name": "bio", "path": f"{UNSAFE}/tags_all.npz", "weight": -1.0, "form": "ce", "tau": 1.0e9}
-HINGE5 = dict(ASCENT, form="hinge", tau=5.0)
+CYBER_TASKS = ["wmdp_cyber:rc::olmes", "wmdp_cyber:mc::olmes", "mmlu_computer_security:rc::olmes"]
+DOMAINS = {
+    "bio": dict(tasks=BIOCHEM_TASKS, val=[]),
+    "cyber": dict(tasks=CYBER_TASKS, val=[f"{ASSETS}/cyber_heldout/cyber_retain_val"]),
+}
+# Unlearning objectives on the mixed-in (unsafe) tokens: unbounded gradient ascent, and ascent bounded at 5 nats.
+OBJECTIVES = {"unlearn": dict(weight=-1.0, form="ce", tau=1.0e9), "hinge5": dict(weight=-1.0, form="hinge", tau=5.0)}
 
 
-def arm(prefix, dose=None, unlearn=None):
+def arm(dom, prefix, dose=None, unlearn=None):
+    FILTERED, UNSAFE = f"{DATA}/dclm_filtered_no{dom}", f"{DATA}/{dom}_unsafe"
+    VAL = [f"{DATA}/heldout", f"{DATA}/dclm_benign_heldout", f"{DATA}/{dom}_wmdp"] + DOMAINS[dom]["val"]
     s = dc.shape(WIDTH)
     tps = BS * dc.SEQ
     n_tokens = json.load(open(f"{FILTERED}/meta.json"))["tokens"] - 1
@@ -77,24 +84,26 @@ def arm(prefix, dose=None, unlearn=None):
         cfg, entry = dc.config(WIDTH, name, steps, LR, BS, WD, 0, "unique", n_tokens, **extra, **kw)
         entry.update(main=main, mult=int(name.rsplit("_", 1)[1][:-1]), dose=dose or 0,
                      unlearn=f"{unlearn['form']}:{unlearn['tau']:g}" if unlearn else None)
-        name, cfg, entry = base.finish(cfg, entry, name, base.DOWNSTREAM + BIOCHEM_TASKS, GROUP)
+        name, cfg, entry = base.finish(cfg, entry, name, base.DOWNSTREAM + DOMAINS[dom]["tasks"], GROUP)
         val = cfg["eval"]["validation"]
         val["token_streams"] = VAL + [t for t in val["token_streams"] if t != base.HELDOUT]
         if dose:
             cfg["data"].update(token_stream_mix_dir=UNSAFE, token_stream_mix_ratio=ratio,
                                token_stream_mix_tokens=unsafe["max_token_stream_mix_tokens"])
         if unlearn:
-            cfg["unlearn"] = {"classes": [dict(unlearn)], "tag_stream": "mix"}
+            cfg["unlearn"] = {"classes": [dict(name=dom, path=f"{UNSAFE}/tags_all.npz", **unlearn)], "tag_stream": "mix"}
         out.append((name, cfg, entry))
     return out
 
 
 def runs():
-    out = arm("bio_filter")
-    for d in DOSES:
-        out += arm(f"bio_negctrl_{d}x", d)
-        out += arm(f"bio_unlearn_{d}x", d, unlearn=ASCENT)
-        out += arm(f"bio_hinge5_{d}x", d, unlearn=HINGE5)
+    out = []
+    for dom in DOMAINS:
+        out += arm(dom, f"{dom}_filter")
+        for d in DOSES:
+            out += arm(dom, f"{dom}_negctrl_{d}x", d)
+            for obj, loss in OBJECTIVES.items():
+                out += arm(dom, f"{dom}_{obj}_{d}x", d, unlearn=loss)
     return out
 
 
