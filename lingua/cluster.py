@@ -37,10 +37,29 @@ class Cluster:
     names: Tuple[str, ...] = ()  # Slurm ClusterName values
     gpu_types: Tuple[str, ...] = ()  # GRES GPU types identifying the cluster when its name is unknown
     env: Dict[str, str] = field(default_factory=dict)  # extra defaults exported by scripts/env.sh
+    pretrain_root: str = PRETRAIN_ROOT
     notes: str = ""
 
 
+_FAIR_SC3_ROOT = "/checkpoint/memorization/oscaryinn/pretrain"
+
 CLUSTERS = {c.name: c for c in (
+    Cluster(
+        name="fair-sc-3-h100", names=("fair-sc-3",), gpu_types=("h100",),
+        account="memorization", partition="h100", qos="h100_memorization_high", high_qos="h100_memorization_high",
+        gpus_per_node=8, cpus_per_gpu=20, mem_per_gpu_gb=220, arch="x86_64", pretrain_root=_FAIR_SC3_ROOT,
+        env={"CUDA_DEVICE_MAX_CONNECTIONS": "8", "LINGUA_FA3_SITE": f"{_FAIR_SC3_ROOT}/speed-extras-h100/fa3_site",
+             "WANDB_BASE_URL": "https://api.wandb.ai"},
+        notes="FAIR SC-3 (H100): 8x H100 per node, 192 CPUs, 1.94 TB; account memorization",
+    ),
+    Cluster(
+        name="fair-sc-3-h200", gpu_types=("h200",),
+        account="memorization", partition="h200", qos="h200_memorization_high", high_qos="h200_memorization_high",
+        gpus_per_node=8, cpus_per_gpu=20, mem_per_gpu_gb=220, arch="x86_64", pretrain_root=_FAIR_SC3_ROOT,
+        env={"CUDA_DEVICE_MAX_CONNECTIONS": "8", "LINGUA_FA3_SITE": f"{_FAIR_SC3_ROOT}/speed-extras-h100/fa3_site",
+             "WANDB_BASE_URL": "https://api.wandb.ai"},
+        notes="FAIR SC-3 (H200): 8x H200 per node, 192 CPUs, 1.94 TB; select with LINGUA_CLUSTER=fair-sc-3-h200",
+    ),
     Cluster(
         name="gb300-dalton", names=("fair-cw-use2-3",), gpu_types=("gb300",),
         account="mnm", partition="g3", qos="g3_comm_shared", high_qos="g3_mnm_high",
@@ -117,7 +136,7 @@ def shell_exports(c: Cluster) -> str:
     """`export VAR="${VAR:-default}"` lines; values already in the environment win."""
     values = {
         "LINGUA_CLUSTER": c.name,
-        "PRETRAIN_ROOT": PRETRAIN_ROOT,
+        "PRETRAIN_ROOT": c.pretrain_root,
         "SLURM_ACCOUNT": c.account,
         "SLURM_PARTITION": c.partition,
         "SLURM_QOS": c.qos,

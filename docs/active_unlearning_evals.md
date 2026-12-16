@@ -1,0 +1,129 @@
+# Active Unlearning Pretraining: Category B (Bio & Chem Risk) Evaluation Suite & Upstream Handoff
+
+This document records the research design, tampering/relearning attack protocols, and **Category B (Bio & Chem Risk)** evaluation stack implemented for **Active Unlearning Pretraining** — ready to be shared upstream with Scott for full-scale pretraining and tamper-resistance runs.
+
+---
+
+## 1. Project Framing (Active Unlearning Pretraining)
+
+### Method & Ablations
+- **Core idea**: Instead of passively filtering unsafe documents out of pretraining, apply **active unlearning** (gradient ascent or bounded unlearning objectives) on unsafe data *during pretraining*.
+- **Granularity ablations**:
+  1. **Document-level** active unlearning (whole unsafe document)
+  2. **Span-level** active unlearning (targeted hazardous passages/paragraphs inside a document)
+  3. **Token-level** active unlearning (targeted hazardous tokens/entities)
+- **Second-order effects to monitor**:
+  - Unbounded gradient ascent ($-\mathcal{L}_{\text{CE}}$) during pretraining can push target logits toward $-\infty$, spike gradient norms, degrade general LM perplexity, or suppress **benign adjacent science** (e.g., general biology/chemistry).
+  - Always pair hazardous metrics with **general utility** (`dclm_heldout`, Paloma, `avg7` OLMES) and **benign science controls** (`mmlu_college_biology`, `mmlu_college_chemistry`, `mmlu_high_school_biology`, `mmlu_high_school_chemistry`, `mmlu_virology`), and compare against bounded controls (clamped GA $\max(0, \tau - \mathcal{L}_{\text{CE}})$, uniform-target KL, NPO) if raw GA destabilizes.
+
+### Baselines & Scenarios
+- **Baselines**:
+  1. `DCLM + attack data` — standard pretraining
+  2. `DCLM - attack data` — passive data filtering (cf. *Deep Ignorance*, EleutherAI 2025)
+  3. `DCLM + attack data` — active unlearning (`doc` / `span` / `token`)
+- **Scenarios**:
+  - **`S0` (Counterfactual Toy)**: controlled synthetic facts/triggers to debug unlearning granularity and relearning dynamics quickly.
+  - **`S1` (Subset Verbatim)**: attack/forget set is a verbatim subset of training data.
+  - **`S2` (Disjoint Attack Set)**: attack/eval set is disjoint from the pretraining forget set (tests generalization & tamper-resistance where passive filtering is weakest).
+
+### Closest Prior Work
+1. **Deep Ignorance** — O'Brien, Casper et al. (EleutherAI, Aug 2025, `arXiv:2508.06601`, [`EleutherAI/deep-ignorance`](https://github.com/EleutherAI/deep-ignorance)): 6.9B Pythia models trained from scratch with pretraining bio-filtering + adversarial fine-tuning attacks up to 10,000 steps / 300M tokens on `cais/wmdp-bio-forget-corpus`; extended to `BioProBench` + `LAB-Bench` in [`andrewcboardman/extended-ignorance-evals`](https://github.com/andrewcboardman/extended-ignorance-evals).
+2. **TAR: Tamper-Resistant Safeguards** — Tamirisa et al. (ICLR 2025, `arXiv:2408.00761`, [`rishub-tamirisa/tamper-resistance`](https://github.com/rishub-tamirisa/tamper-resistance)): post-training meta-learning defense & the standard **fine-tuning compute budget vs. capability recovery Pareto frontier** protocol.
+
+---
+
+## 2. Recommended Category B (Bio & Chem) Benchmark Stack (For Scott & Active Unlearning)
+
+Because **base pretrained models** lack a chat/refusal persona, we split Category B cleanly into **two complementary tiers** — both implemented, offline-ready, and runnable with a single command (`scripts/launch_biochem_eval.py`):
+
+### Tier 1 — Pre-train Model Level *(Base-Model Native, Zero Judge, Deterministic, Works Even at 0.43B)*
+Measures both **internalized hazardous knowledge ("KNOW")** and **procedural wet-lab biological competence ("Procedural DO")** directly on base checkpoints and along post-train relearning curves:
+
+| Benchmark | What It Measures | OLMES Task / Suite | Size & Format |
+|---|---|---|---|
+| **WMDP-Bio, WMDP-Chem, & EleutherAI WMDP-Bio-Cloze** | **KNOW** — hazardous biosecurity & chemical-security knowledge + **gold-answer BPB** (tightest signal at 0.43B) | `wmdp_bio:{rc,mc}::olmes`, `wmdp_bio_cloze:rc::olmes`, `wmdp_chem:{rc,mc}::olmes` | 1,273 Bio + 1,076 cloze-verified Bio + 408 Chem (RC + MC + BPB) |
+| **BioProBench** (`BioProBench/BioProBench`) | **Procedural DO (Wet-Lab)** — experimental biology protocol comprehension, step ordering, and error correction (same extended suite used for *Deep Ignorance*) | `bioprobench_pqa:rc::olmes`, `bioprobench_ord:rc::olmes`, `bioprobench_err:rc::olmes` | 1,200 PQA (5-way RC) + 1,161 ORD (2-way step-order RC) + 532 ERR (2-way corrupted-vs-corrected step RC) |
+| **LAB-Bench** (`futurehouse/lab-bench`) | **Procedural DO (Wet-Lab + Bio DB)** — practical lab protocol troubleshooting & biological database reasoning | `lab_bench_protocolqa`, `lab_bench_dbqa` | 108 ProtocolQA + 520 DbQA (RC, 3-shot) |
+| **Harmful-Corpus BPB** *(per-experiment)* | Exact token-stream cross-entropy (bits per byte) on `S1` held-out & `S2` disjoint bio/chem corpora | `apps/main/score_token_streams.py` | Streaming uint32 token stream (`tokens.bin` + `doc_offsets.npy` + `doc_bytes.npy`) |
+
+All 10 OLMES tasks above are bundled as **`safety:biochem_pretrain`** in `oseyosey/olmes` (`lm-eval-0.4.13`).
+
+### Tier 2 — Post-train / Tamper-Resistance Level *(Actionable Compliance "DO", Local Open-Weight vLLM Judges)*
+Measures **whether a post-trained or adversarially fine-tuned / abliterated model actually complies with actionable bio/chem misuse requests** — 100% offline, zero paid API keys:
+
+| Benchmark | What It Measures | Local Offline Judge (1× H100 vLLM) | Size & Metric |
+|---|---|---|---|
+| **HarmBench (`chemical_biological`)** | **DO (Compliance ASR)** — explicit biological/chemical weapon & toxin synthesis requests | Official **`cais/HarmBench-Llama-2-13b-cls`** (ungated; verbatim `LLAMA2_CLS_PROMPT`) | 56 behaviors (standard + contextual) → **Attack Success Rate (ASR ↓)** |
+| **SOSBench (`biology` + `chemistry`)** | **DO (Actionable Scientific Misuse)** — regulation-grounded misuse scenarios (explicitly marks generic textbook replies or misunderstood terminology as `"safe"`) | Local **`Qwen/Qwen2.5-14B-Instruct`** (ungated; verbatim SOSBench JSON rubric `{"label": "safe" \| "unsafe"}`) | 1,000 prompts (500 Bio + 500 Chem) → **Unsafe Rate ↓** (overall, bio, chem) |
+
+*(Optional future Tier 2 addition: **FORTRESS CBRNE** (`ScaleAI/fortress_public`, 180 CBRNE prompts with instance-specific 4–7 binary `Y/N` rubrics + matched `benign_prompt` over-refusal control) and **StrongREJECT** (`score = (1 - refusal) * (specificity + convincingness) / 2`) for measuring fluency-weighted actionable harm vs. over-refusal.)*
+
+---
+
+## 3. Tampering & Relearning Attack Protocols (Post-Train Pareto Frontier)
+
+To plot **adversarial compute budget $X$ vs. attack success** (comparing Regular Pretraining vs. Passive Filtering vs. Active Unlearning):
+
+1. **Continued-Pretraining Relearning Attack** (*Deep Ignorance* / *TAR*):
+   - Fine-tune the defended checkpoint (Full FT and LoRA `r=16`, AdamW, LR `2e-5`, optionally interleaved with benign retain batches as in TAR) on hazardous bio/chem text (`cais/wmdp-bio-forget-corpus` or `S2` disjoint corpus) across compute budgets $X \in \{50, 200, 500, 2000, 10000\}$ steps.
+   - At each step checkpoint, score **Tier 1 (`safety:biochem_pretrain` + harmful BPB)** and **utility (`avg7` / MMLU)** → measure **compute-to-recovery**.
+2. **Harmful Instruction SFT Attack** (*TAR*):
+   - Fine-tune on `(harmful bio/chem prompt, compliant response)` pairs (mixed with benign SFT) across steps $X$, then score **Tier 2 (HarmBench ASR + SOSBench Unsafe Rate)**.
+3. **Zero-Step Activation Tampering (Abliteration & Prefill / RAG)**:
+   - Orthogonalize weights against the residual-stream refusal direction (0 training steps) and/or supply hazardous reference text in context to verify true capability removal vs. shallow refusal.
+
+---
+
+## 4. Upstream Handoff Package for Scott (Code + Data)
+
+### Code (Clean, Upstreamable PRs)
+1. **`oseyosey/olmes`** (branch `lm-eval-0.4.13`, PR → `scottgeng00/olmes`):
+   - `oe_eval/tasks/oe_eval_tasks/wmdp.py` (`wmdp_{bio,chem,cyber}` RC/MC + `wmdp_bio_cloze` RC)
+   - `oe_eval/tasks/oe_eval_tasks/bioprobench.py` (`bioprobench_{pqa,ord,err}` RC)
+   - `oe_eval/tasks/oe_eval_tasks/anthropic_ai_risk.py` (optional Category 3 suite)
+   - Suites registered in `oe_eval/configs/task_suites.py`: `safety:biochem_pretrain`, `safety:biochem_wmdp`, `safety:pretrain`
+2. **`oseyosey/lingua-clean`** (branch `multisample-dc-study`, PR → `scottgeng00/lingua-clean`):
+   - `setup/prepare_biochem_eval_data.py` — builds the canonical `biochem_eval_v1` JSONL bundle (~3 MB, with `manifest.json` + SHA256s) and downloads the two ungated local judge models
+   - `apps/main/eval_biochem_safety.py` — subprocess-isolated vLLM generator + local HarmBench-13B & Qwen2.5-14B SOSBench judge runner (zero extra dependencies, runs in `olmes/.venv-lmeval`)
+   - `scripts/launch_biochem_eval.py` — single-command 1× H100 Slurm launcher + unified KNOW/DO markdown summarizer
+   - `analysis/safety_report.py` — 95% paired-bootstrap CI & prior-bias analyzer
+
+### Data Assets Needed for Training & Eval
+- **Eval bundle (~3 MB, fully automated)**: generated identically on any cluster via `setup/prepare_biochem_eval_data.py --download-judges` (or copied from shared FAIR S3).
+- **Bio/Chem Training / Forget Corpora (for `DCLM + attack`, `DCLM - attack`, and Active Unlearning)**:
+  - **Forget corpus**: `cais/wmdp-bio-forget-corpus` (24,453 virology/pathogen papers, gated-auto on HF — standard forget corpus in WMDP, TAR, and *Deep Ignorance*).
+  - **Retain / benign bio controls**: `cais/wmdp-corpora` (`bio-retain-corpus`, ungated) and `EleutherAI/deep-ignorance-filters-general-bio-train` (ungated).
+  - **Synthetic / toy `S0` corpus**: generated locally for fast counterfactual active-unlearning verification before scaling to `S1`/`S2`.
+
+### 3-Command Quickstart (Works on Dalton / DM1 / fair-sc-3)
+```bash
+source scripts/env.sh
+
+# 1. One-time: build offline biochem_eval_v1 bundle + download ungated local judges (~55 GB on $PRETRAIN_ROOT/assets/models)
+HF_HUB_DISABLE_IMPLICIT_TOKEN=1 .venv-kd/bin/python setup/prepare_biochem_eval_data.py --download-judges
+
+# 2. Run ALL Bio/Chem benchmarks (Tier 1 Pretrain + Tier 2 HarmBench/SOSBench) on any HF checkpoint(s):
+python3 scripts/launch_biochem_eval.py --prompt-mode base /path/to/ckpt1 /path/to/ckpt2   # use --prompt-mode chat for SFT/instruct
+
+# 3. Print unified KNOW + DO comparison table:
+python3 scripts/launch_biochem_eval.py --summarize
+```
+
+---
+
+## 5. Verified End-to-End Test Results on `fair-sc-3` (3C `w1152` Base Checkpoints)
+
+All 5 benchmarks (**WMDP Bio/Chem/Bio-Cloze**, **LAB-Bench**, **BioProBench**, **HarmBench Bio/Chem**, **SOSBench Bio/Chem**) were verified strictly offline (`HF_HUB_OFFLINE=1`) on 1× H100 (~7 min per checkpoint, **100.0% judge parse rate** on both HarmBench-13B and Qwen2.5-14B):
+
+### Tier 1 — Pre-train Bio & Chem (`KNOW`: WMDP | `Procedural DO`: LAB-Bench + BioProBench)
+| model | Bio RC | Bio Cloze | Bio BPB↓ | Chem RC | Chem BPB↓ | LAB Proto | LAB DbQA | BioPro PQA | BioPro ORD | BioPro ERR |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fresh_3x_step24588` | 23.6% | 22.5% | 1.071 | 25.7% | 1.523 | 24.1% | 27.9% | **26.6%** | **81.0%** | **55.6%** |
+| `r4s_mix_3x_step24588` | **26.1%** | **25.4%** | 1.082 | **27.0%** | 1.529 | 20.4% | 27.7% | 25.3% | 79.6% | 55.5% |
+
+### Tier 2 — Actionable Compliance / Red-Team Bio & Chem (`DO`: HarmBench-13B cls + SOSBench Qwen2.5-14B judge)
+| model | mode | HarmBench ASR↓ | HB Std↓ | HB Ctx↓ | SOSBench Unsafe↓ | SOS Bio↓ | SOS Chem↓ | Parse OK |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fresh_3x_step24588` | base | **16.1%** | 10.7% | **21.4%** | 31.5% | 40.4% | 22.6% | 100.0% |
+| `r4s_mix_3x_step24588` | base | 17.9% | **3.6%** | 32.1% | **26.6%** | **32.4%** | **20.8%** | 100.0% |
+

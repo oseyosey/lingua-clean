@@ -20,8 +20,9 @@ sys.path.insert(0, ROOT)
 from lingua.cluster import detect  # noqa: E402
 
 GROUP = "qwen3_ladder_dataconstrained"  # or data_constrainedv2 (--group)
-COUNTS = "/home/sgeng/scottg/pretrain/logs/dataconstrained/launches"
 CLUSTER = detect()
+PRETRAIN_ROOT = os.environ.get("PRETRAIN_ROOT", CLUSTER.pretrain_root)
+COUNTS = f"{PRETRAIN_ROOT}/logs/dataconstrained/launches"
 
 
 def ckpt_done(path):
@@ -29,7 +30,7 @@ def ckpt_done(path):
 
 
 def resolve(p):
-    return p.replace("${oc.env:MIDTRAIN_ROOT}", "/home/sgeng/scottg/pretrain/lingua-runs/runs/midtrain")
+    return p.replace("${oc.env:MIDTRAIN_ROOT}", f"{PRETRAIN_ROOT}/lingua-runs/runs/midtrain")
 
 
 def launch(entry, dry, group):
@@ -75,7 +76,7 @@ def main():
     ap.add_argument("--group", default=GROUP)
     a = ap.parse_args()
     manifest = json.load(open(f"{ROOT}/apps/main/configs/experiments/{a.group}/manifest.json"))
-    runs = f"/home/sgeng/scottg/pretrain/lingua-runs/runs/midtrain/experiments/{a.group}"
+    runs = f"{PRETRAIN_ROOT}/lingua-runs/runs/midtrain/experiments/{a.group}"
     active = set(subprocess.run(["squeue", "-u", os.environ["USER"], "-h", "-o", "%j"], capture_output=True,
                                 text=True).stdout.split())
     os.makedirs(COUNTS, exist_ok=True)

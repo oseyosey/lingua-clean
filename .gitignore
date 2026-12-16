@@ -1,5 +1,5 @@
-.venv/
-.venv-kd/
+.venv
+.venv-kd
 __pycache__/
 *.pyc
 slurm-*.out
