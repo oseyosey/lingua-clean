@@ -2025,6 +2025,10 @@ class UnlearnArgs:
     # distributed.fused_linear_ce and a single unique-mode token stream. Empty = off (training unchanged). Every
     # class's mean NLL and token count (and the untagged NLL) are logged under unlearn/<name>/.
     classes: List[UnlearnClassArgs] = field(default_factory=list)
+    # Which stream the classes' tag positions index: "main" = data.token_stream_dir (unmixed, unique mode), or "mix" =
+    # data.token_stream_mix_dir mixed in at load time (no mix2); then only the mixed-in sequences can carry tags, so
+    # the mix ratio can be swept without rebuilding the tag files.
+    tag_stream: str = "main"
 
 
 @dataclass
@@ -2136,8 +2140,13 @@ def validate_train_args(args: TrainArgs, output_size: int):
 
     if args.unlearn.classes:
         d = args.data
-        assert d.token_stream_dir and d.token_stream_mode == "unique" and not d.token_stream_mix_dir, \
-            "unlearn needs a single unique-mode token stream"
+        assert args.unlearn.tag_stream in ("main", "mix"), args.unlearn.tag_stream
+        if args.unlearn.tag_stream == "mix":
+            assert d.token_stream_dir and d.token_stream_mix_dir and not d.token_stream_mix2_dir, \
+                "unlearn.tag_stream=mix needs data.token_stream_mix_dir (and no mix2)"
+        else:
+            assert d.token_stream_dir and d.token_stream_mode == "unique" and not d.token_stream_mix_dir, \
+                "unlearn needs a single unique-mode token stream (or unlearn.tag_stream=mix)"
         assert args.distributed.fused_linear_ce and not args.model.weight_tying, \
             "unlearn needs distributed.fused_linear_ce and an untied output head"
         if args.teacher_model_path or args.teacher_model_paths:
@@ -2940,7 +2949,8 @@ def train(args: TrainArgs):
                            for k, c in enumerate(args.unlearn.classes) if c.relabel_ids} or None
                 data_loader = PinnedPrefetcher(token_stream_batches(stream, args.data.batch_size, dp_rank, dp_degree,
                                                                     train_state.data_loader_state, tagger=tagger,
-                                                                    relabel=relabel))
+                                                                    relabel=relabel,
+                                                                    tag_mix=args.unlearn.tag_stream == "mix"))
                 context_stack.callback(data_loader.close)
             else:
                 data_loader = context_stack.enter_context(

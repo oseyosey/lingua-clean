@@ -68,6 +68,14 @@ CLUSTERS = {c.name: c for c in (
         notes="FAIR CW USE2-3 (Dalton): 4x GB300 (sm_103) per node, 144 CPUs, 875 GB",
     ),
     Cluster(
+        # Detected by name only, so the GB300 GPU-type fallback still means Dalton.
+        name="gb300-use2-4", names=("fair-cw-use2-4",),
+        account="dream", partition="g3", qos="g3_dream_high", high_qos="g3_dream_high",
+        gpus_per_node=4, cpus_per_gpu=32, mem_per_gpu_gb=180, arch="aarch64",
+        env={"LINGUA_FA4_SITE": f"{PRETRAIN_ROOT}/speed-extras/site"},
+        notes="FAIR CW USE2-4: 4x GB300 (sm_103) per node, 144 CPUs, 875 GB; team dir /checkpoint/dream",
+    ),
+    Cluster(
         name="h100-dm1", names=("fair-cw-use1-1",), gpu_types=("h100",),
         account="dream", partition="h100_mdf", qos="h100_mdf_lowest", high_qos="h100_mdf_explore",
         gpus_per_node=8, cpus_per_gpu=16, mem_per_gpu_gb=220, arch="x86_64",

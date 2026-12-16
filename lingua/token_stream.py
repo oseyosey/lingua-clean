@@ -108,11 +108,16 @@ class MixedTokenStream:
         self.path = f"mix[{first.path} | {r} {second.path}]"  # lets a MixedTokenStream be nested as a stream
         logger.info(f"MixedTokenStream: {r} of sequences from {second.path}, the rest from {first.path}")
 
-    def sequence(self, i: int) -> Tuple[np.ndarray, List[int]]:
+    def locate(self, i: int) -> Tuple[bool, int]:
+        """(from the second stream?, that stream's own sequence index) of global sequence i."""
         k = i * self.a // self.b
         if (i + 1) * self.a // self.b > k:
-            return self.second.sequence(k)
-        return self.first.sequence(i - k)
+            return True, k
+        return False, i - k
+
+    def sequence(self, i: int) -> Tuple[np.ndarray, List[int]]:
+        second, j = self.locate(i)
+        return (self.second if second else self.first).sequence(j)
 
 
 class TokenTagger:
@@ -148,15 +153,22 @@ class TokenTagger:
 
 def token_stream_batches(stream: TokenStream, batch_size: int, rank: int, world_size: int,
                          state: Dict[str, Any], tagger: Optional[TokenTagger] = None,
-                         relabel: Optional[Dict[int, np.ndarray]] = None
+                         relabel: Optional[Dict[int, np.ndarray]] = None, tag_mix: bool = False
                          ) -> Iterator[Tuple[Dict[str, Any], Dict[str, Any]]]:
     """Yields ({'tokens': [b, L, 2], 'cu_seqlens': [...]}, state) for this rank; global batch = batch_size * world_size.
     With a tagger (unique-mode TokenStream only) the batch also holds 'tags' [b, L] uint8, the tag of every label.
+    tag_mix: the stream is a MixedTokenStream whose second stream is a unique-mode TokenStream, and the tagger's
+    positions are positions of that second stream (e.g. the unsafe docs mixed in at load time); sequences from the
+    first stream are untagged.
     relabel {tag: token ids}: labels with that tag are replaced by ids[hash(global position) % len(ids)] (a fixed
     pseudo-random choice per position; inputs unchanged), e.g. a random city in place of a fact's answer.
 
     state["next_seq"] is the first global sequence of the next global batch; it advances by the global batch."""
-    if tagger is not None and not (isinstance(stream, TokenStream) and stream.mode == "unique"):
+    if tagger is not None and tag_mix:
+        if not (isinstance(stream, MixedTokenStream) and isinstance(stream.second, TokenStream)
+                and stream.second.mode == "unique"):
+            raise ValueError("tag_mix needs a MixedTokenStream whose second stream is a unique-mode TokenStream")
+    elif tagger is not None and not (isinstance(stream, TokenStream) and stream.mode == "unique"):
         raise ValueError("token tags need a single unique-mode TokenStream (global positions = stream positions)")
     global_bs = batch_size * world_size
     nxt = int(state["next_seq"])
@@ -166,8 +178,15 @@ def token_stream_batches(stream: TokenStream, batch_size: int, rank: int, world_
         batch = {"tokens": np.stack([s[0] for s in seqs]), "cu_seqlens": [s[1] for s in seqs]}
         if tagger is not None:
             L = stream.L  # labels of sequence i are stream positions i * L + 1 .. i * L + L
-            batch["tags"] = np.stack([tagger.tags((first + k) * L + 1, (first + k) * L + L + 1)
-                                      for k in range(batch_size)])
+            if tag_mix:
+                tags = []
+                for k in range(batch_size):
+                    second, j = stream.locate(first + k)
+                    tags.append(tagger.tags(j * L + 1, j * L + L + 1) if second else np.zeros(L, np.uint8))
+                batch["tags"] = np.stack(tags)
+            else:
+                batch["tags"] = np.stack([tagger.tags((first + k) * L + 1, (first + k) * L + L + 1)
+                                          for k in range(batch_size)])
             for t, ids in (relabel or {}).items():
                 b_idx, pos = np.nonzero(batch["tags"] == t)
                 if len(pos):

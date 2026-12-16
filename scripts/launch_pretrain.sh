@@ -84,12 +84,13 @@ fi
 RECIPE="${CONFIG}"
 RECIPE_YAML="${CONFIG_YAML}"
 
-# sbatch --export=NAME only forwards variables that are in the environment,
-# so export the ones set in this script.
+# Export the variables set in this script; --export=ALL then forwards them with the rest of the environment.
+# (Naming variables in --export makes Slurm fetch any that are unset from a login shell on the node, which
+# fails on fair-cw-use2-4 and holds the job as user_env_retrieval_failed_requeued_held.)
 export RECIPE RECIPE_YAML ROOT_DIR STEPS_OVERRIDE LINGUA_TEACHER_FP8 LINGUA_COMPILE_TEACHER
 
 SBATCH_CMD+=(
-    --export=ALL,RECIPE,STEPS_OVERRIDE,LINGUA_TEACHER_FP8,LINGUA_COMPILE_TEACHER,ROOT_DIR,RECIPE_YAML,DATA_ROOT,TEACHER_1B_PATH,TEACHER_7B_PATH,STUDENT_INIT_PATH,STUDENT_HF_PATH,TOKENIZER_PATH,MIDTRAIN_ROOT,EVAL_ROOT,SLURM_LOG_DIR,LINGUA_VENV,OLMES_CONDA_ENV,WANDB_ENTITY,WANDB_BASE_URL,WANDB_DIR
+    --export=ALL
     "${ROOT_DIR}/scripts/_sbatch_inner.sh"
 )
 
