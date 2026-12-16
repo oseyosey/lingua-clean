@@ -1,4 +1,4 @@
-# Co-First Author Coordination & Handoff: Bio/Chem, Cyber, and Distillation Tracks
+# Handoff: Bio/Chem, Cyber, and Distillation Tracks
 
 This doc coordinates the three parallel tracks for **Active Unlearning Pretraining** so all experiments share **identical base models, token order, tag `.npz` contract, and offline evaluation suites** for direct apple-to-apple comparison.
 
