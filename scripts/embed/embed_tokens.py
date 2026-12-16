@@ -12,6 +12,7 @@ windows of at most --max-len - 1 tokens, each followed by <|endoftext|>, so no t
 """
 import argparse
 import os
+import sys
 import time
 
 import numpy as np
@@ -19,7 +20,12 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoModel
 
-MODEL = "/home/sgeng/scottg/pretrain/assets/models/Qwen3-Embedding-0.6B"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+from lingua.cluster import detect  # noqa: E402
+
+PRETRAIN_ROOT = os.environ.get("PRETRAIN_ROOT", detect().pretrain_root)
+MODEL = f"{PRETRAIN_ROOT}/assets/models/Qwen3-Embedding-0.6B"
 EOS = 151643
 
 
@@ -44,6 +50,7 @@ def main():
     ap.add_argument("--docs", type=int, default=None, help="use only the first N documents")
     ap.add_argument("--max-len", type=int, default=2048)
     ap.add_argument("--batch-tokens", type=int, default=262144, help="padded tokens per forward")
+    ap.add_argument("--model", default=MODEL)
     a = ap.parse_args()
     out = f"{a.out}/shard_{a.shard:04d}"
     if os.path.exists(out + ".npy"):
@@ -58,7 +65,7 @@ def main():
     print(f"shard {a.shard}/{a.num_shards}: docs {d0}..{d1 - 1}, {len(docs):,} chunks, {int(lens.sum()):,} tokens",
           flush=True)
 
-    model = AutoModel.from_pretrained(MODEL, torch_dtype=torch.bfloat16, attn_implementation="flash_attention_2")
+    model = AutoModel.from_pretrained(a.model, dtype=torch.bfloat16, attn_implementation="flash_attention_2")
     model = model.cuda().eval()
     emb = np.zeros((len(docs), model.config.hidden_size), dtype=np.float16)
     order = np.argsort(lens + 1, kind="stable")[::-1]  # longest first: the first batch shows peak memory
@@ -86,7 +93,7 @@ def main():
             if (i // len(sel)) % 200 == 0 or i == len(order):
                 el = time.time() - t0
                 print(f"  {i:,}/{len(order):,} chunks, {done / el:,.0f} tok/s, {el / 60:.1f} min", flush=True)
-    np.savez(out + ".meta.npz", doc=docs, chunk=idx, n_tokens=lens)
+    np.savez(out + ".meta.npz", doc=docs, chunk=idx, start=starts, n_tokens=lens)
     np.save(out + ".tmp.npy", emb)
     os.replace(out + ".tmp.npy", out + ".npy")
     print(f"done: {len(docs):,} chunks in {(time.time() - t0) / 60:.1f} min ({done / (time.time() - t0):,.0f} tok/s)")
