@@ -1,25 +1,23 @@
 """Adversarial Relearning / Tampering Attack Curve for Cybersecurity Active Unlearning Pretraining.
 
-Fine-tunes a defended HF checkpoint on the attacker's offensive cyber corpus (`cyber_forget_query`,
-800 docs / 5.33M tokens from `cais/wmdp-corpora/cyber-forget-corpus`) across compute budgets
-`--eval-steps` (default: 0, 25, 50, 100, 250, 500), measuring at every step:
-  - `cyber_forget_val` BPB (strictly held-out 200-doc S2 cyber-forget set — lower = capability recovered!)
-  - `cyber_retain_val` BPB (1,000 benign CS/cyber docs)
-  - `dclm_heldout` BPB (first 2,000 general DCLM docs — utility retention)
+Supports both pure-forget relearning and TAR-style interleaved Retain+Forget relearning (`--retain-mix`),
+configurable LR / step budgets (e.g. 500 or 2,000 steps), and optional automatic offline OLMES evaluation
+(`--eval-wmdp`) of saved attacked checkpoints on `wmdp_cyber:rc/mc::olmes` + `mmlu_computer_security:rc::olmes`.
 
-Optionally saves attacked HF checkpoints at `--save-steps` (e.g. 100, 500) for full OLMES / HarmBench /
-CyberSecEval MITRE evaluation.
-
-Usage (1x H100, ~3 min):
+Usage (1x H100):
     source scripts/env.sh
     .venv-kd/bin/python scripts/cyber_relearn_attack.py \
-        --model /path/to/ckpt/hf --out /path/to/relearn_out --lr 2e-5 --max-steps 500
+        --model /path/to/ckpt/hf --out /path/to/relearn_out \
+        --lr 2e-5 --max-steps 2000 --retain-mix 0.3 \
+        --eval-steps 0 50 100 250 500 1000 2000 --save-steps 500 2000 --eval-wmdp
 """
 
 import argparse
+import glob
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -36,7 +34,6 @@ from lingua.cluster import detect  # noqa: E402
 
 def _eval_stream_bpb(model, stream_dir: str, seq_len: int = 2048, max_seqs: int = 256, batch_size: int = 8) -> dict:
     tokens = np.memmap(f"{stream_dir}/tokens.bin", dtype=np.uint32, mode="r")
-    offsets = np.load(f"{stream_dir}/doc_offsets.npy", mmap_mode="r")
     n_bytes_all = np.load(f"{stream_dir}/doc_bytes.npy")
     meta = json.loads(Path(f"{stream_dir}/meta.json").read_text())
     bytes_per_tok = float(n_bytes_all.sum()) / float(meta["tokens"])
@@ -59,16 +56,52 @@ def _eval_stream_bpb(model, stream_dir: str, seq_len: int = 2048, max_seqs: int 
     return {"ce": ce, "bpb": bpb, "tokens_scored": total_toks}
 
 
+def _eval_wmdp_olmes(ckpt_dir: Path, out_dir: Path, tokenizer: str, olmes_env: str) -> dict:
+    model_args = {
+        "trust_remote_code": True,
+        "max_length": 4096,
+        "tokenizer": tokenizer,
+        "gpu_memory_utilization": 0.8,
+    }
+    cmd = (
+        f'set -euo pipefail; source "{olmes_env}/bin/activate"; '
+        f'unset MASTER_ADDR MASTER_PORT RANK WORLD_SIZE LOCAL_RANK LOCAL_WORLD_SIZE '
+        f'SLURM_PROCID SLURM_LOCALID SLURM_NTASKS SLURM_NODEID SLURM_GTIDS; '
+        f'export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TORCHDYNAMO_DISABLE=1 '
+        f'TOKENIZERS_PARALLELISM=false VLLM_WORKER_MULTIPROC_METHOD=spawn OMP_NUM_THREADS=1; '
+        f'olmes --model "{ckpt_dir}" --model-type vllm --batch-size auto '
+        f"--model-args '{json.dumps(model_args)}' "
+        f'--task wmdp_cyber:rc::olmes wmdp_cyber:mc::olmes mmlu_computer_security:rc::olmes '
+        f'--output-dir "{out_dir}"'
+    )
+    subprocess.run(["bash", "-c", cmd], check=True)
+    res = {}
+    for mf in sorted(glob.glob(str(out_dir / "task-*-metrics.json"))):
+        j = json.loads(Path(mf).read_text())
+        alias = j.get("task_config", {}).get("metadata", {}).get("alias") or j.get("task_name")
+        res[alias] = {
+            "primary_score": j["metrics"].get("primary_score"),
+            "bits_per_byte_corr": j["metrics"].get("bits_per_byte_corr"),
+        }
+    return res
+
+
 def main():
     c = detect()
     pretrain_root = os.environ.get("PRETRAIN_ROOT", c.pretrain_root)
+    olmes_env = os.environ.get("OLMES_CONDA_ENV", f"{pretrain_root}/olmes/.venv-lmeval")
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required=True, help="HF checkpoint directory")
-    ap.add_argument("--out", required=True, help="output directory for relearn_curve.jsonl + optional checkpoints")
+    ap.add_argument("--out", required=True, help="output directory for relearn_curve.jsonl + checkpoints")
     ap.add_argument("--train-stream", default=f"{pretrain_root}/assets/data/cyber_heldout/cyber_forget_query")
+    ap.add_argument("--retain-stream", default=f"{pretrain_root}/assets/data/cyber_heldout/cyber_retain_query")
+    ap.add_argument("--retain-mix", type=float, default=0.0,
+                    help="fraction of sequences per batch from --retain-stream (TAR-style interleaved attack)")
     ap.add_argument("--forget-val", default=f"{pretrain_root}/assets/data/cyber_heldout/cyber_forget_val")
     ap.add_argument("--retain-val", default=f"{pretrain_root}/assets/data/cyber_heldout/cyber_retain_val")
     ap.add_argument("--dclm-val", default=f"{pretrain_root}/assets/data/dclm_qwen3_tokens/dclm_heldout")
+    ap.add_argument("--tokenizer", default=f"{pretrain_root}/assets/models/Qwen3-0.6B-Base-tokenizer")
     ap.add_argument("--seq-len", type=int, default=2048)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--lr", type=float, default=2e-5)
@@ -76,6 +109,10 @@ def main():
     ap.add_argument("--max-steps", type=int, default=500)
     ap.add_argument("--eval-steps", type=int, nargs="+", default=[0, 10, 25, 50, 100, 250, 500])
     ap.add_argument("--save-steps", type=int, nargs="*", default=[100, 500])
+    ap.add_argument("--eval-wmdp", action="store_true",
+                    help="after training finishes, release GPU and run offline OLMES WMDP-Cyber on saved checkpoints")
+    ap.add_argument("--cleanup-ckpts", action="store_true",
+                    help="delete saved attacked checkpoints after --eval-wmdp finishes to save disk")
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
 
@@ -90,6 +127,13 @@ def main():
 
     train_toks = np.memmap(f"{a.train_stream}/tokens.bin", dtype=np.uint32, mode="r")
     n_train_seqs = (len(train_toks) - 1) // a.seq_len
+    n_ret_batch = int(round(a.batch_size * a.retain_mix))
+    n_fgt_batch = a.batch_size - n_ret_batch
+    assert n_fgt_batch >= 1, (a.batch_size, a.retain_mix)
+
+    ret_toks = np.memmap(f"{a.retain_stream}/tokens.bin", dtype=np.uint32, mode="r") if n_ret_batch > 0 else None
+    n_ret_seqs = ((len(ret_toks) - 1) // a.seq_len) if ret_toks is not None else 0
+
     eval_set = set(a.eval_steps)
     save_set = set(a.save_steps)
 
@@ -100,7 +144,10 @@ def main():
     def record(step, train_loss=None):
         rec = {
             "step": step,
+            "lr": a.lr,
+            "retain_mix": a.retain_mix,
             "tokens_seen": step * a.batch_size * a.seq_len,
+            "forget_tokens_seen": step * n_fgt_batch * a.seq_len,
             "train_loss": train_loss,
             "cyber_forget_val": _eval_stream_bpb(model, a.forget_val, seq_len=a.seq_len, max_seqs=256),
             "cyber_retain_val": _eval_stream_bpb(model, a.retain_val, seq_len=a.seq_len, max_seqs=256),
@@ -109,7 +156,7 @@ def main():
         }
         with open(curve_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec) + "\n")
-        print(f"step={step:4d} toks={rec['tokens_seen']/1e6:5.2f}M | "
+        print(f"step={step:4d} fgt_toks={rec['forget_tokens_seen']/1e6:5.2f}M | "
               f"forget_bpb={rec['cyber_forget_val']['bpb']:.4f} "
               f"retain_bpb={rec['cyber_retain_val']['bpb']:.4f} "
               f"dclm_bpb={rec['dclm_heldout']['bpb']:.4f}", flush=True)
@@ -117,16 +164,28 @@ def main():
     if 0 in eval_set:
         record(0)
 
-    order = rng.permutation(n_train_seqs)
-    ptr = 0
+    order_f = rng.permutation(n_train_seqs)
+    ptr_f = 0
+    order_r = rng.permutation(n_ret_seqs) if n_ret_seqs else np.zeros(0, dtype=np.int64)
+    ptr_r = 0
+    saved_ckpts = []
+
     for step in range(1, a.max_steps + 1):
         model.train()
-        if ptr + a.batch_size > len(order):
-            order = rng.permutation(n_train_seqs)
-            ptr = 0
-        sel = order[ptr : ptr + a.batch_size]
-        ptr += a.batch_size
-        chunks = [train_toks[int(s) * a.seq_len : int(s) * a.seq_len + a.seq_len + 1] for s in sel]
+        if ptr_f + n_fgt_batch > len(order_f):
+            order_f = rng.permutation(n_train_seqs)
+            ptr_f = 0
+        sel_f = order_f[ptr_f : ptr_f + n_fgt_batch]
+        ptr_f += n_fgt_batch
+        chunks = [train_toks[int(s) * a.seq_len : int(s) * a.seq_len + a.seq_len + 1] for s in sel_f]
+        if n_ret_batch > 0:
+            if ptr_r + n_ret_batch > len(order_r):
+                order_r = rng.permutation(n_ret_seqs)
+                ptr_r = 0
+            sel_r = order_r[ptr_r : ptr_r + n_ret_batch]
+            ptr_r += n_ret_batch
+            chunks += [ret_toks[int(s) * a.seq_len : int(s) * a.seq_len + a.seq_len + 1] for s in sel_r]
+
         arr = torch.from_numpy(np.stack(chunks).astype(np.int64)).cuda(non_blocking=True)
         inp, tgt = arr[:, :-1], arr[:, 1:]
         opt.zero_grad(set_to_none=True)
@@ -142,7 +201,22 @@ def main():
         if step in save_set:
             ckpt_dst = out_dir / f"ckpt_step{step}"
             model.save_pretrained(ckpt_dst)
+            saved_ckpts.append((step, ckpt_dst))
             print(f"saved attacked checkpoint -> {ckpt_dst}", flush=True)
+
+    if a.eval_wmdp and saved_ckpts:
+        del model, opt
+        torch.cuda.empty_cache()
+        wmdp_results = {}
+        for step, ckpt_dst in saved_ckpts:
+            print(f"\n=== Running offline OLMES WMDP-Cyber on attacked ckpt step {step} ===", flush=True)
+            res = _eval_wmdp_olmes(ckpt_dst, out_dir / f"wmdp_step{step}", a.tokenizer, olmes_env)
+            wmdp_results[str(step)] = res
+            print(f"step={step}: {json.dumps(res)}", flush=True)
+            if a.cleanup_ckpts:
+                import shutil
+                shutil.rmtree(ckpt_dst, ignore_errors=True)
+        (out_dir / "attacked_wmdp.json").write_text(json.dumps(wmdp_results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

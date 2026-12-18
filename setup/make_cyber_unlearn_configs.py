@@ -58,6 +58,7 @@ RUNS = {
     "cyber_spans": [cls("cyber_span", -1.0, "hinge", 4.0), MONITOR_DOC, MONITOR_RETAIN],
     "cyber_spans_tau6": [cls("cyber_span", -1.0, "hinge", 6.0), MONITOR_DOC, MONITOR_RETAIN],
     "cyber_spans_rmu": [cls("cyber_span", -1.0, "hinge", 4.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0), MONITOR_DOC, MONITOR_RETAIN],
+    "cyber_spans_tau6_rmu": [cls("cyber_span", -1.0, "hinge", 6.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0), MONITOR_DOC, MONITOR_RETAIN],
     "cyber_spans_meta": [cls("cyber_span", -1.0, "hinge", 4.0, meta_eps=2e-3, meta_weight=1.0), MONITOR_DOC, MONITOR_RETAIN],
     "cyber_tokens_hinge": [cls("cyber_token", -5.0, "hinge", 6.0), MONITOR_DOC, MONITOR_RETAIN],
     "cyber_rmu": [cls("cyber_doc", 0.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0), MONITOR_RETAIN],
