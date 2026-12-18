@@ -97,7 +97,8 @@ def build_arm(prefix: str, dose: int, unlearn_cfg: dict | None, n_filtered_token
                 cfg["data"].pop(k, None)
 
         if unlearn_cfg:
-            cls_entry = dict(name="cyber", path=f"{DATA_ENV}/cyber_unsafe/tags_all.npz", **unlearn_cfg)
+            tag_file = unlearn_cfg.pop("tag_file", "tags_all.npz") if "tag_file" in unlearn_cfg else "tags_all.npz"
+            cls_entry = dict(name="cyber", path=f"{DATA_ENV}/cyber_unsafe/{tag_file}", **unlearn_cfg)
             cfg["unlearn"] = {"classes": [cls_entry], "tag_stream": "mix"}
         else:
             cfg.pop("unlearn", None)
@@ -150,6 +151,7 @@ def main():
         ("cyber_hinge5_4x", 4, dict(weight=-1.0, form="hinge", tau=5.0)),
         ("cyber_hinge6_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0)),
         ("cyber_hinge6_rmu_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0)),
+        ("cyber_spans_hinge6_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0, tag_file="tags_spans.npz")),
     ]
 
     os.makedirs(OUT, exist_ok=True)
