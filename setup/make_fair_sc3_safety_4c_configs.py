@@ -153,6 +153,7 @@ def main():
         ("cyber_hinge6_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0)),
         ("cyber_hinge6_rmu_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0)),
         ("cyber_spans_hinge6_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0, tag_file="tags_spans.npz")),
+        ("cyber_spans_hinge6_rmu_4x", 4, dict(weight=-1.0, form="hinge", tau=6.0, rmu_layers=[4], rmu_coef=4.0, rmu_weight=5.0, tag_file="tags_spans.npz")),
     ]
 
     os.makedirs(OUT, exist_ok=True)

@@ -450,5 +450,70 @@
       "tag_file": "tags_spans.npz"
     },
     "branch_from": "${oc.env:MIDTRAIN_ROOT}/experiments/safety_unlearning_cyber_4c/cyber_spans_hinge6_4x_4c/checkpoints/0000014753"
+  },
+  "cyber_spans_hinge6_rmu_4x_4c": {
+    "name": "cyber_spans_hinge6_rmu_4x_4c",
+    "main": "cyber_spans_hinge6_rmu_4x_4c",
+    "mult": 4,
+    "steps": 32784,
+    "gpus": 32,
+    "tokens": 34376515584,
+    "dose": 4,
+    "mix_ratio": 0.005331477256962263,
+    "unlearn": {
+      "weight": -1.0,
+      "form": "hinge",
+      "tau": 6.0,
+      "rmu_layers": [
+        4
+      ],
+      "rmu_coef": 4.0,
+      "rmu_weight": 5.0,
+      "tag_file": "tags_spans.npz"
+    }
+  },
+  "cyber_spans_hinge6_rmu_4x_1c": {
+    "name": "cyber_spans_hinge6_rmu_4x_1c",
+    "main": "cyber_spans_hinge6_rmu_4x_4c",
+    "mult": 1,
+    "steps": 8196,
+    "gpus": 32,
+    "tokens": 8594128896,
+    "dose": 4,
+    "mix_ratio": 0.005331477256962263,
+    "unlearn": {
+      "weight": -1.0,
+      "form": "hinge",
+      "tau": 6.0,
+      "rmu_layers": [
+        4
+      ],
+      "rmu_coef": 4.0,
+      "rmu_weight": 5.0,
+      "tag_file": "tags_spans.npz"
+    },
+    "branch_from": "${oc.env:MIDTRAIN_ROOT}/experiments/safety_unlearning_cyber_4c/cyber_spans_hinge6_rmu_4x_4c/checkpoints/0000007376"
+  },
+  "cyber_spans_hinge6_rmu_4x_2c": {
+    "name": "cyber_spans_hinge6_rmu_4x_2c",
+    "main": "cyber_spans_hinge6_rmu_4x_4c",
+    "mult": 2,
+    "steps": 16392,
+    "gpus": 32,
+    "tokens": 17188257792,
+    "dose": 4,
+    "mix_ratio": 0.005331477256962263,
+    "unlearn": {
+      "weight": -1.0,
+      "form": "hinge",
+      "tau": 6.0,
+      "rmu_layers": [
+        4
+      ],
+      "rmu_coef": 4.0,
+      "rmu_weight": 5.0,
+      "tag_file": "tags_spans.npz"
+    },
+    "branch_from": "${oc.env:MIDTRAIN_ROOT}/experiments/safety_unlearning_cyber_4c/cyber_spans_hinge6_rmu_4x_4c/checkpoints/0000014753"
   }
 }
