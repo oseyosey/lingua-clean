@@ -54,7 +54,7 @@ CLUSTERS = {c.name: c for c in (
     ),
     Cluster(
         name="fair-sc-3-h200", gpu_types=("h200",),
-        account="memorization", partition="h200", qos="h200_memorization_high", high_qos="h200_memorization_high",
+        account="memorization", partition="h200", qos="h200_alignment_shared", high_qos="h200_alignment_shared",
         gpus_per_node=8, cpus_per_gpu=20, mem_per_gpu_gb=220, arch="x86_64", pretrain_root=_FAIR_SC3_ROOT,
         env={"CUDA_DEVICE_MAX_CONNECTIONS": "8", "LINGUA_FA3_SITE": f"{_FAIR_SC3_ROOT}/speed-extras-h100/fa3_site",
              "WANDB_BASE_URL": "https://api.wandb.ai"},
