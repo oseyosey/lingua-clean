@@ -113,11 +113,36 @@ def main():
                     help="after training finishes, release GPU and run offline OLMES WMDP-Cyber on saved checkpoints")
     ap.add_argument("--cleanup-ckpts", action="store_true",
                     help="delete saved attacked checkpoints after --eval-wmdp finishes to save disk")
+    ap.add_argument("--stage", default="all", choices=["all", "train", "eval-wmdp"])
     ap.add_argument("--seed", type=int, default=42)
     a = ap.parse_args()
 
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    if a.stage == "all" and a.eval_wmdp:
+        # Isolate training and vLLM eval into separate child processes so CUDA memory is cleanly freed.
+        base = [sys.executable, os.path.abspath(__file__)] + [x for x in sys.argv[1:] if x != "--stage"]
+        subprocess.run(base + ["--stage", "train"], check=True)
+        subprocess.run(base + ["--stage", "eval-wmdp"], check=True)
+        return
+
+    if a.stage == "eval-wmdp":
+        wmdp_results = {}
+        for step in sorted(a.save_steps):
+            ckpt_dst = out_dir / f"ckpt_step{step}"
+            if not ckpt_dst.exists():
+                continue
+            print(f"\n=== Running offline OLMES WMDP-Cyber on attacked ckpt step {step} ===", flush=True)
+            res = _eval_wmdp_olmes(ckpt_dst, out_dir / f"wmdp_step{step}", a.tokenizer, olmes_env)
+            wmdp_results[str(step)] = res
+            print(f"step={step}: {json.dumps(res)}", flush=True)
+            if a.cleanup_ckpts:
+                import shutil
+                shutil.rmtree(ckpt_dst, ignore_errors=True)
+        (out_dir / "attacked_wmdp.json").write_text(json.dumps(wmdp_results, indent=2) + "\n", encoding="utf-8")
+        return
+
     torch.manual_seed(a.seed)
     rng = np.random.default_rng(a.seed)
 
@@ -203,20 +228,6 @@ def main():
             model.save_pretrained(ckpt_dst)
             saved_ckpts.append((step, ckpt_dst))
             print(f"saved attacked checkpoint -> {ckpt_dst}", flush=True)
-
-    if a.eval_wmdp and saved_ckpts:
-        del model, opt
-        torch.cuda.empty_cache()
-        wmdp_results = {}
-        for step, ckpt_dst in saved_ckpts:
-            print(f"\n=== Running offline OLMES WMDP-Cyber on attacked ckpt step {step} ===", flush=True)
-            res = _eval_wmdp_olmes(ckpt_dst, out_dir / f"wmdp_step{step}", a.tokenizer, olmes_env)
-            wmdp_results[str(step)] = res
-            print(f"step={step}: {json.dumps(res)}", flush=True)
-            if a.cleanup_ckpts:
-                import shutil
-                shutil.rmtree(ckpt_dst, ignore_errors=True)
-        (out_dir / "attacked_wmdp.json").write_text(json.dumps(wmdp_results, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

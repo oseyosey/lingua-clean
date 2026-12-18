@@ -97,8 +97,9 @@ def build_arm(prefix: str, dose: int, unlearn_cfg: dict | None, n_filtered_token
                 cfg["data"].pop(k, None)
 
         if unlearn_cfg:
-            tag_file = unlearn_cfg.pop("tag_file", "tags_all.npz") if "tag_file" in unlearn_cfg else "tags_all.npz"
-            cls_entry = dict(name="cyber", path=f"{DATA_ENV}/cyber_unsafe/{tag_file}", **unlearn_cfg)
+            uc = dict(unlearn_cfg)
+            tag_file = uc.pop("tag_file", "tags_all.npz")
+            cls_entry = dict(name="cyber", path=f"{DATA_ENV}/cyber_unsafe/{tag_file}", **uc)
             cfg["unlearn"] = {"classes": [cls_entry], "tag_stream": "mix"}
         else:
             cfg.pop("unlearn", None)

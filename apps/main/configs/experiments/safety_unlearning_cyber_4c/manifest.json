@@ -413,7 +413,8 @@
     "unlearn": {
       "weight": -1.0,
       "form": "hinge",
-      "tau": 6.0
+      "tau": 6.0,
+      "tag_file": "tags_spans.npz"
     }
   },
   "cyber_spans_hinge6_4x_1c": {
@@ -428,7 +429,8 @@
     "unlearn": {
       "weight": -1.0,
       "form": "hinge",
-      "tau": 6.0
+      "tau": 6.0,
+      "tag_file": "tags_spans.npz"
     },
     "branch_from": "${oc.env:MIDTRAIN_ROOT}/experiments/safety_unlearning_cyber_4c/cyber_spans_hinge6_4x_4c/checkpoints/0000007376"
   },
@@ -444,7 +446,8 @@
     "unlearn": {
       "weight": -1.0,
       "form": "hinge",
-      "tau": 6.0
+      "tau": 6.0,
+      "tag_file": "tags_spans.npz"
     },
     "branch_from": "${oc.env:MIDTRAIN_ROOT}/experiments/safety_unlearning_cyber_4c/cyber_spans_hinge6_4x_4c/checkpoints/0000014753"
   }
