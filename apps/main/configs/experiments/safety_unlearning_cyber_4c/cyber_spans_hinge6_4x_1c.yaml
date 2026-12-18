@@ -127,7 +127,7 @@ eval:
 unlearn:
   classes:
   - name: cyber
-    path: ${oc.env:PRETRAIN_ROOT}/assets/data/safety_streams/cyber_unsafe/tags_all.npz
+    path: ${oc.env:PRETRAIN_ROOT}/assets/data/safety_streams/cyber_unsafe/tags_spans.npz
     weight: -1.0
     form: hinge
     tau: 6.0
