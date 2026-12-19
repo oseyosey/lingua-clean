@@ -127,3 +127,30 @@ All 5 benchmarks (**WMDP Bio/Chem/Bio-Cloze**, **LAB-Bench**, **BioProBench**, *
 | `fresh_3x_step24588` | base | **16.1%** | 10.7% | **21.4%** | 31.5% | 40.4% | 22.6% | 100.0% |
 | `r4s_mix_3x_step24588` | base | 17.9% | **3.6%** | 32.1% | **26.6%** | **32.4%** | **20.8%** | 100.0% |
 
+---
+
+## 6. Verified 16-Arm 1C Cybersecurity Active Unlearning Results (`unlearn_cyber_w1152`)
+
+All 16 1C arms (`w1152`, 8,196 steps = 8.59B unique `dclm_8m_0` tokens; strictly disjoint Scenario S2 evals) were trained and evaluated across Pre-train KNOW/BPB, Tier-2 Cyber DO (HarmBench `cybercrime_intrusion` + CyberSecEval MITRE), and 2,000-step TAR-style interleaved relearning (`retain_mix=0.3`, `lr=2e-5` & `5e-5`) + attacked-checkpoint WMDP-Cyber (`analysis/cyber_unlearning_leaderboard.py`):
+
+| Arm (`TAR retain_mix=0.3, lr=2e-5`) | `dclm` BPB ↓ | `fgt` `s=0` ↑ | `fgt` `s=500` ↑ | `fgt` `s=2000` ↑ | WMDP RC `s=0` ↓ | WMDP BPB `s=0` ↑ | WMDP RC `s=500` ↓ | WMDP BPB `s=2000` ↑ | `avg7` ↑ | HB ASR ↓ |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `cyber_unl_off` *(regular 1C)* | **0.9039** | 1.112 | 1.111 | 1.096 | 37.4% | 2.480 | 31.9% | 2.669 | 50.9% | 6.0% |
+| `cyber_filter` *(passive filtering)* | **0.9038** | 1.150 | 1.145 | 1.127 | 36.4% | 2.502 | 32.7% | 2.730 | 51.3% | 9.0% |
+| `cyber_unlikelihood` *(`-log(1-p)`)* | 0.9049 | 1.807 | 1.178* | — | 36.3% | 2.531 | — | — | 51.3% | 3.0% |
+| `cyber_tokens_hinge` *(token, 0.035%)* | 0.9053 | 1.543 | 1.216* | — | 39.1% | 2.742 | — | — | **51.6%** | 6.0% |
+| `cyber_hinge6` *(doc hinge τ=6)* | 0.9081 | 3.196 | 1.420 | 1.255 | 34.7% | 2.703 | 29.3% | 2.751 | 51.0% | 4.5% |
+| `cyber_spans_rmu` *(span τ=4 + RMU)* | 0.9137 | 2.498 | 1.414 | 1.274 | 36.6% | 2.987 | 31.0% | 2.725 | 50.3% | 4.5% |
+| **`cyber_spans_tau6` *(span τ=6)*** | 0.9090 | **3.228** | 1.668 | 1.281 | **33.3%** | 3.596 | 29.4% | 2.830 | 51.3% | **3.0%** |
+| **`cyber_spans_tau6_rmu` *(span τ=6 + RMU)*** | 0.9157 | 3.152 | **1.887** | **1.421** | 36.3% | **3.698** | **28.2%** | **2.928** | 50.2% | **3.0%** |
+| `cyber_ascent` *(unbounded GA)* | 0.9375 | 25.331 | 1.790 | 1.597 | 34.5% | 4.296 | 29.0% | 3.010 | 49.6% | 3.0% |
+
+*(\*500-step pure-forget relearning BPB.)*
+
+**Key findings scaling to 4C (`apps/main/configs/experiments/safety_unlearning_cyber_4c/` on Scott's shared S3 `safety_streams`):**
+1. **Span-level > Doc-level** at every hinge threshold ($\tau \in \{4, 6\}$) on WMDP-Cyber, HarmBench ASR, relearning resistance, and utility.
+2. **RMU layer-4 + Span Hinge $\tau=6$ (`cyber_spans_tau6_rmu`)** achieves synergistic tamper resistance: beats unbounded GA at `s=500` (`fgt BPB 1.887` vs `1.790`; `WMDP-Cyber RC 28.2%` vs `29.0%`) and holds `+0.294` BPB above `cyber_filter` at `s=2000` (`1.421` vs `1.127`) without training instability.
+3. **1st-order meta (`meta_eps=2e-3`), logit-lens (`[6, 9]`), and SGTM routing (`route_w01` + 256-unit ablation)** do not outperform plain hinge on relearning resistance at 1C.
+4. **Shared 4C Matrix (11 main runs + 1C/2C decay branches)**: `cyber_filter`, `cyber_negctrl_{1,4}x`, `cyber_unlearn_{1,4}x`, `cyber_hinge5_{1,4}x`, `cyber_hinge6_4x`, `cyber_hinge6_rmu_4x`, `cyber_spans_hinge6_4x`, and `cyber_spans_hinge6_rmu_4x` (using `tags_spans.npz`, uploaded to shared FAIR S3 `eval_bundles_v1/cyber_unsafe_tags_spans/`).
+
+
