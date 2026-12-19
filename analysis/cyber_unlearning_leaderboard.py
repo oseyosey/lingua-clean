@@ -33,6 +33,12 @@ def _read_run_metrics(run_dir: Path, final_step: int) -> dict:
         for k, v in rec.items():
             if isinstance(v, dict) and "bpb" in v:
                 out[f"val/{k}"] = v["bpb"]
+    vjson = run_dir / "evals" / f"{final_step:010d}" / "validation.json"
+    if vjson.exists() and vjson.stat().st_size > 0:
+        rec = json.loads(vjson.read_text())
+        for k, v in rec.items():
+            if isinstance(v, dict) and "bpb" in v:
+                out.setdefault(f"val/{k}", v["bpb"])
     ed = run_dir / "evals" / f"{final_step:010d}" / "olmes_results"
     by = {}
     for f in sorted(glob.glob(str(ed / "**/task-*-metrics.json"), recursive=True)):
