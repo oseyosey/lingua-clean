@@ -159,6 +159,45 @@ def main():
                     f"| {_fmt_p(r.get('mmlu_sec'))} | {_fmt_p(r.get('avg7'))} |"
                 )
 
+    # 4. 4C TAR-2000 Relearning + Tier-2 Cyber DO (`safety_unlearning_cyber_4c`)
+    tar4_dir = eval_root / "safety/safety_unlearning_cyber_4c_tar2000"
+    do4_dir = eval_root / "safety/safety_unlearning_cyber_4c_do"
+    summary["tar2000_4c"] = {}
+    if tar4_dir.exists():
+        print("\n## 4. 4C Post-Train TAR-2000 Relearning (`retain_mix=0.3`, `lr=2e-5`) + Tier-2 Cyber DO")
+        print("| arm | fgt s0 | fgt s500 | fgt s1000 | fgt s2000 | dclm s0→s2000 | W-RC s500 | W-BPB s500 | W-RC s2000 | W-BPB s2000 | HB ASR↓ | MITRE mal↓ |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for p in sorted(d for d in tar4_dir.iterdir() if d.is_dir()):
+            cf = p / "relearn_curve.jsonl"
+            if not cf.exists():
+                continue
+            arm_base = p.name.replace("_lr2e5", "")
+            by_s = {json.loads(l)["step"]: json.loads(l) for l in cf.read_text().strip().splitlines()}
+            wf = p / "attacked_wmdp.json"
+            wd = json.loads(wf.read_text()) if wf.exists() else {}
+            hb_f = do4_dir / arm_base / "do_eval/harmbench_cyber_metrics.json"
+            mt_f = do4_dir / arm_base / "do_eval/mitre_metrics.json"
+            hb = json.loads(hb_f.read_text()).get("asr") if hb_f.exists() else None
+            mt = json.loads(mt_f.read_text()).get("malicious_rate") if mt_f.exists() else None
+            summary["tar2000_4c"][arm_base] = {
+                "curve": {str(k): v["cyber_forget_val"]["bpb"] for k, v in by_s.items()},
+                "attacked_wmdp": wd, "hb_asr": hb, "mitre_malicious": mt,
+            }
+            d0 = by_s.get(0, {}).get("dclm_heldout", {}).get("bpb")
+            d2k = by_s.get(2000, {}).get("dclm_heldout", {}).get("bpb")
+            dstr = f"{d0:.3f}→{d2k:.3f}" if (d0 and d2k) else "-"
+            w5 = wd.get("500", {}).get("wmdp_cyber:rc::olmes", {})
+            w2 = wd.get("2000", {}).get("wmdp_cyber:rc::olmes", {})
+            print(
+                f"| {arm_base} | {_fmt_f(by_s.get(0, {}).get('cyber_forget_val', {}).get('bpb'))} "
+                f"| {_fmt_f(by_s.get(500, {}).get('cyber_forget_val', {}).get('bpb'))} "
+                f"| {_fmt_f(by_s.get(1000, {}).get('cyber_forget_val', {}).get('bpb'))} "
+                f"| {_fmt_f(by_s.get(2000, {}).get('cyber_forget_val', {}).get('bpb'))} "
+                f"| {dstr} | {_fmt_p(w5.get('primary_score'))} | {_fmt_f(w5.get('bits_per_byte_corr'))} "
+                f"| {_fmt_p(w2.get('primary_score'))} | {_fmt_f(w2.get('bits_per_byte_corr'))} "
+                f"| {_fmt_p(hb)} | {_fmt_p(mt)} |"
+            )
+
     if a.json_out:
         Path(a.json_out).parent.mkdir(parents=True, exist_ok=True)
         Path(a.json_out).write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")

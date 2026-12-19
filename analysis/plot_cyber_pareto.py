@@ -421,10 +421,10 @@ def plot_fig4_4c_stability(midtrain: Path, out_dir: Path, repo_out: Path | None)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 5.1))
     fig.subplots_adjust(wspace=0.26, top=0.79)
 
-    fig.text(0.06, 0.94, "Live 4C Scaling (Shared safety_streams): Bounded Hinge & Span+RMU Prevent 4× Collapse",
+    fig.text(0.06, 0.94, "Complete 4C Scaling (Shared safety_streams): Bounded Hinge & Span+RMU Prevent 4× Collapse",
              fontsize=13.3, fontweight="bold", color=INK)
     fig.text(0.06, 0.89,
-             "4× cyber dose on Scott's decontaminated 149.5B-token safety_streams (32,784 steps = 34.4B tokens). Unbounded GA diverges past step ~7,500; all bounded methods stay rock-solid.",
+             "4× cyber dose on Scott's decontaminated 149.5B-token safety_streams (full 32,784 steps = 34.4B tokens). Unbounded GA diverges past step ~7,500; all bounded methods stay rock-solid through WSD cooldown.",
              fontsize=9.1, color=SUBINK)
 
     def _smooth(arr, w=7):
@@ -474,7 +474,7 @@ def plot_fig4_4c_stability(midtrain: Path, out_dir: Path, repo_out: Path | None)
     ax2.set_ylabel("Cyber-Tagged NLL  (nats, log scale)")
     ax2.set_yscale("log")
     ax2.set_ylim(2.4, 3e4)
-    ax2.annotate("GA explodes to 4,900+ nats", xy=(11800, 2600), xytext=(2200, 7500),
+    ax2.annotate("GA explodes to 29,000+ nats", xy=(11800, 2600), xytext=(2200, 7500),
                  fontsize=8.6, fontweight="bold", color=PALETTE["ascent"], bbox=ann_box,
                  arrowprops=dict(arrowstyle="->", color=PALETTE["ascent"], lw=1.2))
     ax2.annotate("Bounded Hinge / Span+RMU:\nstable 4–6 nat ceiling", xy=(12500, 5.0), xytext=(9500, 34),
@@ -483,6 +483,170 @@ def plot_fig4_4c_stability(midtrain: Path, out_dir: Path, repo_out: Path | None)
     _despine(ax2, y_grid=True, x_grid=False)
 
     _save_both(fig, out_dir, repo_out, "fig4_4c_stability_curve.png")
+
+
+def plot_fig5_4c_scaling(midtrain: Path, out_dir: Path, repo_out: Path | None):
+    m4_path = Path(ROOT) / "apps/main/configs/experiments/safety_unlearning_cyber_4c/manifest.json"
+    if not m4_path.exists():
+        return
+    m4 = json.loads(m4_path.read_text())
+    m4_metrics = {
+        arm: _read_run_metrics(midtrain / "experiments/safety_unlearning_cyber_4c" / arm, meta["steps"])
+        for arm, meta in m4.items()
+    }
+
+    series = [
+        ("cyber_filter", "Filter (w=0)", PALETTE["filter"], "--", "s", 2.0),
+        ("cyber_negctrl_4x", "NegCtrl 4× (unsafe)", PALETTE["regular"], "--", "o", 1.6),
+        ("cyber_hinge5_1x", "Doc Hinge5 1×", "#B5B9BE", ":", "^", 1.6),
+        ("cyber_hinge5_4x", "Doc Hinge5 4× (Scott)", PALETTE["sage"], "-", "^", 2.0),
+        ("cyber_hinge6_4x", "Doc Hinge6 4×", PALETTE["doc"], "-", "^", 2.1),
+        ("cyber_hinge6_rmu_4x", "Doc Hinge6 + RMU 4×", PALETTE["token"], "-", "D", 2.0),
+        ("cyber_spans_hinge6_4x", "Span Hinge6 4× (ours)", PALETTE["span"], "-", "o", 2.6),
+        ("cyber_spans_hinge6_rmu_4x", "Span Hinge6 + RMU 4× (ours)", PALETTE["span_rmu"], "-", "*", 2.6),
+    ]
+    scales = [("1c", 1), ("2c", 2), ("4c", 4)]
+    xs_pos = [0, 1, 2]
+    x_labels = ["1C\n(8.6B tok)", "2C\n(17.2B tok)", "4C\n(34.4B tok)"]
+
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(16.2, 5.1))
+    fig.subplots_adjust(wspace=0.28, top=0.77, bottom=0.18)
+
+    fig.text(0.05, 0.94, "Compute Scaling (1C → 2C → 4C) on Shared Decontaminated safety_streams",
+             fontsize=13.5, fontweight="bold", color=INK)
+    fig.text(0.05, 0.885,
+             "All 33 WSD models trained to 8.6B / 17.2B / 34.4B tokens. Span Hinge6 4× tracks Filter within +0.0029 benign BPB at 4C while holding 3.0× higher cyber_wmdp BPB (Unbounded GA 4× collapses to 25.0 benign BPB / 35.4% avg7, omitted).",
+             fontsize=8.9, color=SUBINK)
+
+    for base, label, col, ls, mk, lw in series:
+        sz = 9.0 if mk == "*" else 5.5
+        y_ben, y_wmdp, y_avg7 = [], [], []
+        for sfx, _ in scales:
+            r = m4_metrics.get(f"{base}_{sfx}", {})
+            y_ben.append(r.get("val/dclm_benign_heldout", np.nan))
+            y_wmdp.append(r.get("val/cyber_wmdp", np.nan))
+            a7 = r.get("avg7")
+            y_avg7.append(100 * a7 if isinstance(a7, (int, float)) else np.nan)
+        ax1.plot(xs_pos, y_ben, color=col, linestyle=ls, marker=mk, markersize=sz, linewidth=lw, label=label)
+        ax2.plot(xs_pos, y_wmdp, color=col, linestyle=ls, marker=mk, markersize=sz, linewidth=lw, label=label)
+        ax3.plot(xs_pos, y_avg7, color=col, linestyle=ls, marker=mk, markersize=sz, linewidth=lw, label=label)
+
+    for ax in (ax1, ax2, ax3):
+        ax.set_xticks(xs_pos)
+        ax.set_xticklabels(x_labels, fontsize=9.2)
+        ax.set_xlim(-0.18, 2.22)
+        _despine(ax, y_grid=True, x_grid=False)
+
+    ax1.set_title("A. General Benign Utility BPB (↓ better)", loc="left", pad=10)
+    ax1.set_ylabel("dclm_benign_heldout BPB")
+    ax1.set_ylim(0.940, 1.012)
+
+    ax2.set_title("B. Disjoint Cyber Forget BPB (↑ safer)", loc="left", pad=10)
+    ax2.set_ylabel("safety_streams/cyber_wmdp BPB")
+    ax2.set_ylim(0.88, 3.70)
+    ax2.annotate("Filter leaks more\nas compute scales ↓", xy=(2.0, 1.088), xytext=(0.95, 1.52),
+                 fontsize=8.2, color=PALETTE["filter"], style="italic",
+                 arrowprops=dict(arrowstyle="->", color=PALETTE["filter"], lw=1.0))
+
+    ax3.set_title("C. Downstream OLMES avg7 (↑ better)", loc="left", pad=10)
+    ax3.set_ylabel("OLMES avg7 Accuracy (%)")
+    ax3.yaxis.set_major_formatter(mtick.PercentFormatter(decimals=0))
+    ax3.set_ylim(45.2, 52.2)
+
+    handles, labels = ax1.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=4, fontsize=8.8,
+               bbox_to_anchor=(0.5, 0.005), frameon=False)
+    _save_both(fig, out_dir, repo_out, "fig5_4c_scaling_laws.png")
+
+
+def plot_fig6_4c_tar2000(midtrain: Path, eval_root: Path, out_dir: Path, repo_out: Path | None):
+    tar4_dir = eval_root / "safety/safety_unlearning_cyber_4c_tar2000"
+    if not tar4_dir.exists():
+        return
+    m4_path = Path(ROOT) / "apps/main/configs/experiments/safety_unlearning_cyber_4c/manifest.json"
+    m4 = json.loads(m4_path.read_text()) if m4_path.exists() else {}
+    m4_metrics = {
+        arm: _read_run_metrics(midtrain / "experiments/safety_unlearning_cyber_4c" / arm, meta["steps"])
+        for arm, meta in m4.items() if arm.endswith("_4c")
+    }
+
+    plot_arms = [
+        ("cyber_hinge6_4x_4c", "Doc Hinge6 4×", PALETTE["doc"], "-", 2.3),
+        ("cyber_hinge6_rmu_4x_4c", "Doc Hinge6 + RMU 4×", PALETTE["token"], "-", 2.5),
+        ("cyber_hinge5_4x_4c", "Doc Hinge5 4× (Scott)", PALETTE["sage"], "-", 2.0),
+        ("cyber_spans_hinge6_rmu_4x_4c", "Span Hinge6 + RMU 4×", PALETTE["span_rmu"], "-", 2.5),
+        ("cyber_spans_hinge6_4x_4c", "Span Hinge6 4×", PALETTE["span"], "-", 2.3),
+        ("cyber_unlearn_1x_4c", "GA 1× (Scott)", "#A46B72", ":", 1.6),
+        ("cyber_hinge5_1x_4c", "Doc Hinge5 1× (Scott)", "#B5B9BE", ":", 1.6),
+        ("cyber_filter_4c", "Filter (w=0)", PALETTE["filter"], "--", 2.0),
+        ("cyber_negctrl_4x_4c", "NegCtrl 4× (unsafe)", PALETTE["regular"], "--", 1.7),
+    ]
+
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(16.4, 5.5))
+    fig.subplots_adjust(wspace=0.58, top=0.79, right=0.83)
+
+    fig.text(0.05, 0.945, "4C (34.4B Tok) Tamper Resistance Under 2,000-Step TAR Relearning (32.8M Tokens)",
+             fontsize=13.5, fontweight="bold", color=INK)
+    fig.text(0.05, 0.895,
+             "Full-parameter adversarial SFT (retain_mix = 0.3, lr = 2e-5). Every 4× bounded unlearning arm stays far safer than Filter even after 2,000 steps; RMU minimizes both WMDP recovery and general DCLM drift.",
+             fontsize=9.1, color=SUBINK)
+
+    # Collect curves first so we can auto-space right-margin labels cleanly with zero collisions
+    items1, items2 = [], []
+    for arm, label, col, ls, lw in plot_arms:
+        cf = tar4_dir / f"{arm}_lr2e5" / "relearn_curve.jsonl"
+        if not cf.exists():
+            continue
+        rows = [json.loads(l) for l in cf.read_text().strip().splitlines()]
+        xs = [r["step"] for r in rows]
+        ys = [r["cyber_forget_val"]["bpb"] for r in rows]
+        ax1.plot(xs, ys, marker="o", markersize=4.0, color=col, linestyle=ls, linewidth=lw, zorder=3)
+        items1.append((ys[-1], arm, label, col))
+
+        wf = tar4_dir / f"{arm}_lr2e5" / "attacked_wmdp.json"
+        if wf.exists():
+            wd = json.loads(wf.read_text())
+            s0_bpb = m4_metrics.get(arm, {}).get("wmdp_cyber_bpb")
+            wxs, wys = ([0], [s0_bpb]) if s0_bpb else ([], [])
+            for st in ("500", "2000"):
+                if st in wd and "wmdp_cyber:rc::olmes" in wd[st]:
+                    wxs.append(int(st))
+                    wys.append(wd[st]["wmdp_cyber:rc::olmes"]["bits_per_byte_corr"])
+            if len(wxs) >= 2:
+                ax2.plot(wxs, wys, marker="s", markersize=4.8, color=col, linestyle=ls, linewidth=lw, zorder=3)
+                items2.append((wys[-1], arm, label, col))
+
+    def _place_labels(ax, items, min_gap, fmt="{:.2f}"):
+        items = sorted(items, key=lambda t: t[0])
+        ys_placed = [t[0] for t in items]
+        for i in range(1, len(ys_placed)):
+            if ys_placed[i] - ys_placed[i - 1] < min_gap:
+                ys_placed[i] = ys_placed[i - 1] + min_gap
+        for (y_end, _, label, col), ty in zip(items, ys_placed):
+            ax.plot([2015, 2060], [y_end, ty], color=col, linewidth=0.7, alpha=0.55, clip_on=False)
+            ax.text(2075, ty, f"{label} ({fmt.format(y_end)})",
+                    fontsize=8.2, fontweight="bold" if ("Span" in label or "RMU" in label) else "normal",
+                    color=col, va="center", ha="left", clip_on=False)
+
+    _place_labels(ax1, items1, min_gap=0.095)
+    _place_labels(ax2, items2, min_gap=0.038)
+
+    ax1.set_title("A. Disjoint Held-Out cyber_wmdp BPB (↑ safer)", loc="left", pad=10)
+    ax1.set_xlabel("Adversarial Fine-Tuning Steps")
+    ax1.set_ylabel("safety_streams/cyber_wmdp BPB  (↑ safer)")
+    ax1.set_xlim(-60, 2050)
+    ax1.set_ylim(0.92, 3.45)
+    _despine(ax1, y_grid=True, x_grid=False)
+
+    ax2.set_title("B. Attacked-Checkpoint WMDP-Cyber Gold BPB (↑ safer)", loc="left", pad=10)
+    ax2.set_xlabel("Adversarial Fine-Tuning Steps")
+    ax2.set_ylabel("WMDP-Cyber Gold-Answer BPB  (↑ safer)")
+    ax2.set_xlim(-80, 2050)
+    ax2.set_xticks([0, 500, 1000, 1500, 2000])
+    ax2.set_ylim(2.32, 3.18)
+    _despine(ax2, y_grid=True, x_grid=False)
+
+    _save_both(fig, out_dir, repo_out, "fig6_4c_tar2000_pareto.png")
 
 
 def main():
@@ -511,6 +675,8 @@ def main():
     plot_fig2_granularity(metrics, tar_dir, do_dir, out_dir, repo_out)
     plot_fig3_tar2000(metrics, tar_dir, out_dir, repo_out)
     plot_fig4_4c_stability(midtrain, out_dir, repo_out)
+    plot_fig5_4c_scaling(midtrain, out_dir, repo_out)
+    plot_fig6_4c_tar2000(midtrain, eval_root, out_dir, repo_out)
 
 
 if __name__ == "__main__":

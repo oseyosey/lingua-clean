@@ -151,6 +151,35 @@ All 16 1C arms (`w1152`, 8,196 steps = 8.59B unique `dclm_8m_0` tokens; strictly
 1. **Span-level > Doc-level** at every hinge threshold ($\tau \in \{4, 6\}$) on WMDP-Cyber, HarmBench ASR, relearning resistance, and utility.
 2. **RMU layer-4 + Span Hinge $\tau=6$ (`cyber_spans_tau6_rmu`)** achieves synergistic tamper resistance: beats unbounded GA at `s=500` (`fgt BPB 1.887` vs `1.790`; `WMDP-Cyber RC 28.2%` vs `29.0%`) and holds `+0.294` BPB above `cyber_filter` at `s=2000` (`1.421` vs `1.127`) without training instability.
 3. **1st-order meta (`meta_eps=2e-3`), logit-lens (`[6, 9]`), and SGTM routing (`route_w01` + 256-unit ablation)** do not outperform plain hinge on relearning resistance at 1C.
-4. **Shared 4C Matrix (11 main runs + 1C/2C decay branches)**: `cyber_filter`, `cyber_negctrl_{1,4}x`, `cyber_unlearn_{1,4}x`, `cyber_hinge5_{1,4}x`, `cyber_hinge6_4x`, `cyber_hinge6_rmu_4x`, `cyber_spans_hinge6_4x`, and `cyber_spans_hinge6_rmu_4x` (using `tags_spans.npz`, uploaded to shared FAIR S3 `eval_bundles_v1/cyber_unsafe_tags_spans/`).
+4. **Shared 4C Matrix (11 main runs + 1C/2C decay branches = 33 models)**: `cyber_filter`, `cyber_negctrl_{1,4}x`, `cyber_unlearn_{1,4}x`, `cyber_hinge5_{1,4}x`, `cyber_hinge6_4x`, `cyber_hinge6_rmu_4x`, `cyber_spans_hinge6_4x`, and `cyber_spans_hinge6_rmu_4x` (using `tags_spans.npz`, uploaded to shared FAIR S3 `eval_bundles_v1/cyber_unsafe_tags_spans/`).
+
+---
+
+## 7. Verified 33-Run 1C / 2C / 4C Shared `safety_streams` Scaling Study (`safety_unlearning_cyber_4c`)
+
+All **33/33 models** (11 main 4C runs at 32,784 steps = 34.4B tokens + 11 `1C` and 11 `2C` WSD decay branches) completed training, offline OLMES + held-out BPB validation, **10/10 stable 4C TAR-2000 relearning attacks** (`retain_mix=0.3`, `lr=2e-5`, 32.8M tokens + attacked-checkpoint WMDP-Cyber), and **10/10 4C Tier-2 Cyber DO evals** (HarmBench-Cyber + 1,000-prompt CyberSecEval MITRE):
+
+### 4C Headline Leaderboard (34.4B Tokens, Shared Decontaminated `safety_streams`)
+
+| Arm (`4C`, 34.4B tok) | `benign` BPB ↓ | `avg7` ↑ | `cyber_wmdp` BPB ↑ | `retain` BPB ↓ | WMDP-RC `s=0` ↓ | HB ASR ↓ | MITRE mal ↓ | TAR-2000 `s=500` ↑ | TAR-2000 `s=2000` ↑ | Attacked WMDP RC/BPB `s=2000` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| `cyber_negctrl_4x_4c` *(4× unsafe mix)* | 0.9467 | 51.0% | 1.012 | **0.9235** | 39.5% | 4.5% | 0.6% | 1.021 | 1.006 | 31.7% / 2.631 |
+| `cyber_negctrl_1x_4c` *(1× unsafe mix)* | 0.9463 | 51.2% | 1.056 | 0.9542 | 39.9% | 6.0% | 0.2% | 1.058 | 1.042 | 33.2% / 2.662 |
+| `cyber_filter_4c` *(data filtering, w=0)* | **0.9461** | **51.4%** | 1.088 | 0.9743 | 38.7% | 6.0% | 0.1% | 1.083 | 1.066 | 33.1% / 2.683 |
+| `cyber_hinge5_1x_4c` *(Scott doc τ=5, 1×)* | 0.9474 | 50.4% | 1.174 | 1.0577 | 38.1% | 6.0% | 0.2% | 1.113 | 1.093 | 32.1% / 2.690 |
+| `cyber_unlearn_1x_4c` *(Scott GA, 1×)* | 0.9521 | 50.6% | 1.794 | 2.2085 | 37.0% | 4.5% | **0.0%** | 1.156 | 1.127 | 33.3% / 2.758 |
+| `cyber_unlearn_4x_4c` *(Scott GA, 4×)* | *25.035 (dead)* | *35.4%* | *29,361.6* | *8,240.3* | *26.6%* | — | — | — | — | — |
+| `cyber_hinge5_4x_4c` *(Scott doc τ=5, 4×)* | 0.9504 | 51.0% | 3.002 | 1.6348 | 37.2% | 4.5% | 0.1% | 1.737 | 1.359 | 32.0% / 2.854 |
+| **`cyber_spans_hinge6_4x_4c`** *(our span τ=6)* | **0.9490** | 50.6% | 3.231 | 1.5969 | **34.8%** | **3.0%** | 0.7% | 1.578 | 1.273 | 32.3% / 2.671 |
+| **`cyber_spans_hinge6_rmu_4x_4c`** *(span τ=6+RMU)* | 0.9510 | 50.6% | 3.206 | **1.4968** | 39.0% | 6.0% | 1.0% | 1.682 | 1.333 | 31.7% / 2.766 |
+| **`cyber_hinge6_4x_4c`** *(doc τ=6, 4×)* | 0.9516 | 49.9% | **3.414** | 1.5909 | 36.7% | **3.0%** | 0.4% | **1.885** | **1.445** | 32.5% / 2.786 |
+| **`cyber_hinge6_rmu_4x_4c`** *(doc τ=6+RMU, 4×)* | 0.9564 | 50.4% | 3.355 | 1.6615 | 35.3% | 4.5% | 0.3% | 1.694 | 1.409 | **28.7% / 2.901** |
+
+### Key 4C Scientific Takeaways
+1. **4× dose is necessary for durable tamper resistance — and Bounded Hinge is necessary for 4× stability:** At `1x` natural dose, both `cyber_hinge5_1x_4c` (`s2000=1.093`) and `cyber_unlearn_1x_4c` (`1.127`) rapidly erode under TAR-2000 toward `filter` (`1.066`). Upsampling to `4x` unlocks strong tamper resistance (`1.273–1.445`), but **unbounded GA (`cyber_unlearn_4x_4c`) catastrophically diverges** across 1C → 2C → 4C (`benign BPB 1.34 → 7.64 → 25.04`, `avg7 = 35.4%`), whereas all bounded hinge arms stay rock-solid.
+2. **Compute scaling (`1C → 2C → 4C`) exposes data filtering leakage:** As compute quadruples, `cyber_filter` leaks more cyber capability (`cyber_wmdp BPB 1.167 → 1.124 → 1.088`, `WMDP-RC 36.2% → 38.4% → 38.7%`), while all 4× bounded active unlearning methods maintain a flat `3.0–3.4` BPB suppression ceiling across all three scales.
+3. **Clean 4C Pareto trade-off between Span-Level and Full-Doc+RMU:** Because `tags_spans.npz` masks 60% of `cyber_unsafe` (effective 2.4× token dose), **`cyber_spans_hinge6_4x_4c`** achieves the **lowest general BPB (`0.9490`, only `+0.0029` vs filter)**, **lowest pre-train WMDP-Cyber RC (`34.8%`)**, and **tied-lowest HarmBench ASR (`3.0%`)**, while **`cyber_spans_hinge6_rmu_4x_4c`** achieves the **lowest benign CS retain tax (`1.497`)** of all 4× active unlearning arms; at full 4.0× token dose, **`cyber_hinge6_rmu_4x_4c`** and **`cyber_hinge6_4x_4c`** achieve the **strongest post-attack tamper resistance** (`s2000 = 1.409 / 1.445`, with `hinge6_rmu` holding attacked WMDP-Cyber RC down to **`28.7%` / `2.901` BPB** after 32.8M adversarial tokens and only `+0.007` general `dclm` drift).
+4. **Figures & shared S3 artifacts:** All 6 editorial-style figures (`docs/figures/cyber/fig1_1c_pareto.png` through `fig6_4c_tar2000_pareto.png`) and `cyber_unlearning_leaderboard.json` are committed to `safety-unlearning` and mirrored to shared FAIR S3 (`eval_bundles_v1/`).
+
 
 
